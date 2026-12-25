@@ -6,7 +6,7 @@
   <img src="https://img.shields.io/badge/Python-3.10%2B-blue" alt="Python">
   <img src="https://img.shields.io/badge/Platform-Windows%2010%2F11-blue" alt="Platform">
   <img src="https://img.shields.io/badge/UI-PySide6%20Fluent-0078D4" alt="PySide6 Fluent">
-  <img src="https://img.shields.io/badge/Version-2.0.5-informational" alt="Version">
+  <a href="https://github.com/Linexl/DisplayFlow/releases/latest"><img src="https://img.shields.io/badge/Version-2.0.5-informational" alt="Version"></a>
   <img src="https://img.shields.io/badge/License-MIT-green" alt="License">
 </p>
 
@@ -45,6 +45,13 @@
 - **全局快捷键**：支持全局快捷键，可随时开关、自定义或清除场景切换、一键调暗、环境光与锁定快捷键。
 - **轻量通知**：切换场景时在右下角弹出简洁提示，2 秒自动消失，不打扰当前操作。
 - **多语言与调试模式**：启动自动跟随系统语言（支持 简体中文 / English / Deutsch / Français / Español / 日本語）；支持通过 `--debug` 启动预览界面而不改动显示器。
+
+### 下载安装
+
+前往 [GitHub Releases（最新版本）](https://github.com/Linexl/DisplayFlow/releases/latest)，或直接下载：
+
+- **[DisplayFlow_Setup.exe](https://github.com/Linexl/DisplayFlow/releases/latest/download/DisplayFlow_Setup.exe)** — Windows 安装程序（推荐，支持覆盖更新）
+- **[DisplayFlow_Portable.zip](https://github.com/Linexl/DisplayFlow/releases/latest/download/DisplayFlow_Portable.zip)** — 绿色便携版，解压即用，无需安装
 
 ### 快速开始
 
@@ -109,6 +116,13 @@ A **Windows 10/11** system tray display manager with a native **Fluent Design (T
 - **Global Hotkeys**: Supports customizable global shortcuts that can be enabled, disabled, rebound, or cleared for profiles, Ambient Mode, Quick Dim, and Lock.
 - **Subtle Notifications**: Shows a minimal bottom-right toast on profile switch that auto-closes in 2 seconds without stealing focus.
 - **Multi-Language & Preview Mode**: Automatically follows your system language (English / 简体中文 / Deutsch / Français / Español / 日本語); launch with `--debug` to preview UI changes safely.
+
+### Download
+
+Visit [GitHub Releases (Latest)](https://github.com/Linexl/DisplayFlow/releases/latest), or download directly:
+
+- **[DisplayFlow_Setup.exe](https://github.com/Linexl/DisplayFlow/releases/latest/download/DisplayFlow_Setup.exe)** — Windows installer (recommended, supports overwrite updates)
+- **[DisplayFlow_Portable.zip](https://github.com/Linexl/DisplayFlow/releases/latest/download/DisplayFlow_Portable.zip)** — Portable version, no install needed
 
 ### Quick Start
 
