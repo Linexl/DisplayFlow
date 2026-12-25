@@ -70,7 +70,7 @@
     "transition_desc": "Steuert, wie sanft Helligkeit und Farbtemperatur beim Profilwechsel angepasst werden (0 für sofort)."
   },
   "profiles": {
-    "subtitle": "Helligkeit, Farbtemperatur, Bildwiederholrate und Tastenkürzel pro Profil verwalten.",
+    "subtitle": "Helligkeit, Farbtemperatur, Bildwiederholrate und Tastenkürzel pro Profil verwalten. Profilschaltflächen zum Sortieren ziehen.",
     "add": "Hinzufügen",
     "delete": "Löschen",
     "brightness": "Helligkeit",
@@ -83,6 +83,7 @@
     "record": "Aufnehmen",
     "press_keys": "Tasten drücken...",
     "apply_now": "Jetzt anwenden",
+    "active": "Aktiv",
     "save": "Speichern",
     "restore_defaults": "Standardprofile wiederherstellen",
     "preview": "Vorschau: {brightness}% Helligkeit, {kelvin}K",

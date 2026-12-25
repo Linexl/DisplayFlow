@@ -55,6 +55,14 @@ DEFAULTS = {
 }
 
 
+DEFAULT_PROFILE_FIELDS = {
+    "brightness": 70,
+    "colour_temp": 6500,
+    "hotkey": "",
+    "refresh_rate": 0,
+}
+
+
 def _get_config_dir():
     """Get the config directory — uses AppData on Windows for proper permissions.
     Migrates from legacy DisplayPal / DisplayManager folders if present."""
@@ -88,7 +96,7 @@ class Config:
         self.load()
 
     def load(self):
-        """Load config from disk, deep-merging with defaults and migrating v1 -> v2."""
+        """Load config from disk, deep-merging with defaults (preserving deleted profiles) and migrating."""
         import i18n
         with self._lock:
             defaults = copy.deepcopy(DEFAULTS)
@@ -97,6 +105,17 @@ class Config:
                     with open(self._path, "r", encoding="utf-8") as f:
                         loaded = json.load(f)
                     self._data = self._deep_merge(defaults, loaded)
+                    # Preserve user profile deletions instead of re-injecting DEFAULTS["profiles"]
+                    loaded_profiles = loaded.get("profiles")
+                    if isinstance(loaded_profiles, dict) and loaded_profiles:
+                        normalized_profiles = {}
+                        for pname, pdata in loaded_profiles.items():
+                            if isinstance(pdata, dict):
+                                merged_prof = dict(DEFAULT_PROFILE_FIELDS)
+                                merged_prof.update(pdata)
+                                normalized_profiles[pname] = merged_prof
+                        if normalized_profiles:
+                            self._data["profiles"] = normalized_profiles
                     # One-time migration from v1 configs
                     loaded_ver = loaded.get("version", 1)
                     if loaded_ver < 2:
@@ -140,6 +159,9 @@ class Config:
                         if str(self._data.get("quick_dim_hotkey", "")).strip().lower() == "ctrl+alt+d":
                             self._data["quick_dim_hotkey"] = "ctrl+alt+shift+d"
                         self._data["version"] = 5
+                    profiles_map = self._data.get("profiles", {})
+                    if profiles_map and self._data.get("active_profile") not in profiles_map:
+                        self._data["active_profile"] = next(iter(profiles_map))
                 except (json.JSONDecodeError, OSError):
                     self._data = defaults
             else:
@@ -187,6 +209,21 @@ class Config:
         """Return dict of all profiles."""
         with self._lock:
             return copy.deepcopy(self._data.get("profiles", {}))
+
+    def reorder_profiles(self, ordered_names):
+        """Reorder saved profiles to match ordered_names (preserving any unlisted keys at the end)."""
+        with self._lock:
+            current = self._data.get("profiles", {})
+            reordered = {}
+            for name in ordered_names:
+                if name in current and name not in reordered:
+                    reordered[name] = current[name]
+            for name, data in current.items():
+                if name not in reordered:
+                    reordered[name] = data
+            self._data["profiles"] = reordered
+            self._save_unlocked()
+            return list(reordered.keys())
 
     def get_active_profile(self):
         """Return the name of the active profile."""

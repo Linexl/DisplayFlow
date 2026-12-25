@@ -4,17 +4,19 @@ Built with PySide6-Fluent-Widgets (FluentWindow, WinUI 3 cards, auto-save everyw
 """
 
 import json
+import math
 import time
 import urllib.request
 from pathlib import Path
 
-from PySide6.QtCore import QEasingCurve, QPoint, QPropertyAnimation, Qt, QTimer, Signal
+from PySide6.QtCore import QEasingCurve, QEvent, QPoint, QPropertyAnimation, QRect, Qt, QTimer, Signal
 from PySide6.QtGui import QPixmap
 from PySide6.QtWidgets import (
     QApplication,
     QHBoxLayout,
     QLabel,
     QListWidget,
+    QSizePolicy,
     QStackedWidget,
     QVBoxLayout,
     QWidget,
@@ -283,6 +285,225 @@ class _GeneralPage(_BaseSettingsPage):
         self.win.apply_mica(enabled)
 
 
+class _DraggableProfileBar(QWidget):
+    """Wrapping horizontal bar of profile buttons supporting drag-to-reorder."""
+
+    profileSelected = Signal(str)
+    orderChanged = Signal(list)
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self._order = []
+        self._selected_key = None
+        self._buttons = {}
+        self._animations = {}
+        self._h_spacing = 6
+        self._v_spacing = 6
+        self._row_height = 32
+        self._drag_key = None
+        self._drag_btn = None
+        self._press_global = None
+        self._press_btn_pos = None
+        self._dragging = False
+        self._initial_order = None
+
+        self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
+        self.setMinimumHeight(self._row_height)
+
+    def _stop_animation(self, btn):
+        ani = self._animations.pop(btn, None)
+        if ani is not None:
+            ani.stop()
+            ani.deleteLater()
+
+    def _stop_all_animations(self):
+        for btn in list(self._animations.keys()):
+            self._stop_animation(btn)
+
+    def set_profiles(self, keys, selected_key):
+        self._stop_all_animations()
+        self._drag_key = None
+        self._drag_btn = None
+        self._press_global = None
+        self._press_btn_pos = None
+        self._dragging = False
+        self._initial_order = None
+
+        for btn in self._buttons.values():
+            btn.removeEventFilter(self)
+            btn.setParent(None)
+            btn.hide()
+            btn.deleteLater()
+        self._buttons.clear()
+
+        self._order = list(keys)
+        self._selected_key = selected_key
+
+        for key in self._order:
+            btn_cls = PrimaryPushButton if key == selected_key else PushButton
+            btn = btn_cls(t_profile(key), self)
+            btn.setFixedHeight(self._row_height)
+            btn.setCursor(Qt.OpenHandCursor if len(self._order) > 1 else Qt.PointingHandCursor)
+            btn.installEventFilter(self)
+            btn.clicked.connect(lambda checked=False, k=key: self.profileSelected.emit(k))
+            btn.show()
+            self._buttons[key] = btn
+
+        self._relayout(animate=False)
+
+    def _compute_slots(self, order, avail_width):
+        avail_width = max(int(avail_width), 120)
+        x = 0
+        y = 0
+        h = self._row_height
+        slots = {}
+        for k in order:
+            btn = self._buttons.get(k)
+            if btn is None:
+                continue
+            w = max(56, btn.sizeHint().width())
+            if x > 0 and x + w > avail_width:
+                x = 0
+                y += h + self._v_spacing
+            slots[k] = QRect(x, y, w, h)
+            x += w + self._h_spacing
+        total_height = (y + h) if order else h
+        return slots, total_height
+
+    def _relayout(self, animate=False, skip_key=None):
+        avail_w = self.width() or self.sizeHint().width() or 360
+        slots, total_height = self._compute_slots(self._order, avail_w)
+        if self.height() != total_height or self.minimumHeight() != total_height:
+            self.setFixedHeight(total_height)
+
+        for k, rect in slots.items():
+            btn = self._buttons.get(k)
+            if btn is None:
+                continue
+            btn.resize(rect.size())
+            if k == skip_key:
+                continue
+            target_pos = rect.topLeft()
+            if animate and btn.pos() != target_pos:
+                self._stop_animation(btn)
+                ani = QPropertyAnimation(btn, b"pos", self)
+                ani.setDuration(110)
+                ani.setStartValue(btn.pos())
+                ani.setEndValue(target_pos)
+                ani.setEasingCurve(QEasingCurve.OutCubic)
+                ani.finished.connect(lambda b=btn, a=ani: self._on_anim_finished(b, a))
+                self._animations[btn] = ani
+                ani.start()
+            else:
+                self._stop_animation(btn)
+                btn.move(target_pos)
+
+    def _on_anim_finished(self, btn, ani):
+        if self._animations.get(btn) is ani:
+            self._animations.pop(btn, None)
+        ani.deleteLater()
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self._relayout(animate=False, skip_key=self._drag_key if self._dragging else None)
+
+    def eventFilter(self, obj, event):
+        if obj not in self._buttons.values():
+            return super().eventFilter(obj, event)
+
+        etype = event.type()
+        if etype == QEvent.MouseButtonPress and event.button() == Qt.LeftButton:
+            if len(self._order) > 1:
+                for k, btn in self._buttons.items():
+                    if btn is obj:
+                        self._drag_key = k
+                        self._drag_btn = obj
+                        self._press_global = event.globalPosition().toPoint()
+                        self._press_btn_pos = obj.pos()
+                        self._dragging = False
+                        self._initial_order = list(self._order)
+                        break
+            return False
+
+        if (
+            etype == QEvent.MouseMove
+            and self._drag_btn is obj
+            and (event.buttons() & Qt.LeftButton)
+        ):
+            delta = event.globalPosition().toPoint() - self._press_global
+            if not self._dragging:
+                if abs(delta.x()) + abs(delta.y()) < max(6, QApplication.startDragDistance()):
+                    return False
+                self._dragging = True
+                self._stop_animation(obj)
+                obj.isPressed = False
+                obj.setDown(False)
+                obj.update()
+                obj.setCursor(Qt.ClosedHandCursor)
+                obj.raise_()
+
+            new_x = max(0, min(self._press_btn_pos.x() + delta.x(), max(0, self.width() - obj.width())))
+            new_y = max(0, min(self._press_btn_pos.y() + delta.y(), max(0, self.height() - obj.height())))
+            obj.move(new_x, new_y)
+
+            cx = new_x + obj.width() / 2.0
+            cy = new_y + obj.height() / 2.0
+            avail_w = self.width() or self.sizeHint().width() or 360
+
+            cur_slots, _ = self._compute_slots(self._order, avail_w)
+            cur_center = cur_slots[self._drag_key].center()
+            cur_dist = math.hypot(cx - cur_center.x(), cy - cur_center.y())
+            cur_idx = self._order.index(self._drag_key)
+
+            best_idx = cur_idx
+            best_dist = cur_dist
+            best_order = self._order
+
+            base_without = [k for k in self._order if k != self._drag_key]
+            for j in range(len(self._order)):
+                if j == cur_idx:
+                    continue
+                cand = list(base_without)
+                cand.insert(j, self._drag_key)
+                cand_slots, _ = self._compute_slots(cand, avail_w)
+                cand_center = cand_slots[self._drag_key].center()
+                d = math.hypot(cx - cand_center.x(), cy - cand_center.y())
+                if d < best_dist:
+                    best_dist = d
+                    best_idx = j
+                    best_order = cand
+
+            if best_idx != cur_idx and best_dist < cur_dist - 6.0:
+                self._order = best_order
+                self._relayout(animate=True, skip_key=self._drag_key)
+            return True
+
+        if etype == QEvent.MouseButtonRelease and self._drag_btn is obj:
+            if self._dragging:
+                was_changed = self._order != self._initial_order
+                final_order = list(self._order)
+                self._dragging = False
+                self._drag_btn = None
+                self._drag_key = None
+                self._initial_order = None
+                obj.setCursor(Qt.OpenHandCursor)
+                obj.isPressed = False
+                obj.setDown(False)
+                obj.update()
+                obj.raise_()
+                self._relayout(animate=True)
+                if was_changed:
+                    self.orderChanged.emit(final_order)
+                return True
+            else:
+                self._drag_btn = None
+                self._drag_key = None
+                self._initial_order = None
+                return False
+
+        return super().eventFilter(obj, event)
+
+
 class _ProfilesPage(_BaseSettingsPage):
     def __init__(self, win):
         super().__init__(
@@ -294,7 +515,6 @@ class _ProfilesPage(_BaseSettingsPage):
         self.win = win
         self._current_key = None
         self._loading = False
-        self._profile_buttons = {}
 
         # Debounced auto-save timer for slider changes
         self._autosave_timer = QTimer(self)
@@ -302,25 +522,25 @@ class _ProfilesPage(_BaseSettingsPage):
         self._autosave_timer.setInterval(150)
         self._autosave_timer.timeout.connect(self._persist_current_profile)
 
-        # Selector bar using crisp Fluent buttons (no SegmentedWidget hover bug)
+        # Selector bar using crisp draggable Fluent buttons (no SegmentedWidget hover bug)
         sel_card = CardWidget(self.container)
         sel_card.setBorderRadius(8)
         sel_layout = QHBoxLayout(sel_card)
         sel_layout.setContentsMargins(16, 12, 16, 12)
         sel_layout.setSpacing(8)
 
-        self._selector_layout = QHBoxLayout()
-        self._selector_layout.setContentsMargins(0, 0, 0, 0)
-        self._selector_layout.setSpacing(6)
-        sel_layout.addLayout(self._selector_layout, 1)
+        self._profile_bar = _DraggableProfileBar(sel_card)
+        self._profile_bar.profileSelected.connect(self._select_profile)
+        self._profile_bar.orderChanged.connect(self._on_profiles_reordered)
+        sel_layout.addWidget(self._profile_bar, 1)
 
         add_btn = PushButton(FIF.ADD, t("profiles.add"), sel_card)
         add_btn.clicked.connect(self._add_profile)
-        sel_layout.addWidget(add_btn)
+        sel_layout.addWidget(add_btn, 0, Qt.AlignTop)
 
         del_btn = PushButton(FIF.DELETE, t("profiles.delete"), sel_card)
         del_btn.clicked.connect(self._delete_profile)
-        sel_layout.addWidget(del_btn)
+        sel_layout.addWidget(del_btn, 0, Qt.AlignTop)
         self.v_layout.addWidget(sel_card)
 
         # Brightness slider card (auto-save)
@@ -375,9 +595,9 @@ class _ProfilesPage(_BaseSettingsPage):
         # Utility buttons (merged single Restore Default Profiles button, auto-save everywhere)
         actions = QHBoxLayout()
         actions.setSpacing(8)
-        apply_btn = PrimaryPushButton(t("profiles.apply_now"), self.container)
-        apply_btn.clicked.connect(self._apply_preview)
-        actions.addWidget(apply_btn)
+        self.apply_btn = PrimaryPushButton(t("profiles.apply_now"), self.container)
+        self.apply_btn.clicked.connect(self._apply_current_profile)
+        actions.addWidget(self.apply_btn)
 
         actions.addStretch(1)
 
@@ -422,25 +642,25 @@ class _ProfilesPage(_BaseSettingsPage):
         run_async(fetch, on_result=apply)
 
     def _rebuild_selector(self, select_key=None):
-        _clear_layout_now(self._selector_layout)
-        self._profile_buttons.clear()
-
         keys = self.win.pm.get_profile_names()
         if not keys:
             return
         target = select_key if (select_key and select_key in keys) else keys[0]
         self._current_key = target
 
-        for key in keys:
-            btn_cls = PrimaryPushButton if key == target else PushButton
-            btn = btn_cls(t_profile(key), self.container)
-            btn.setFixedHeight(32)
-            btn.clicked.connect(lambda checked=False, k=key: self._select_profile(k))
-            self._selector_layout.addWidget(btn)
-            self._profile_buttons[key] = btn
-
-        self._selector_layout.addStretch(1)
+        self._profile_bar.set_profiles(keys, target)
         self._load_profile_into_ui(target)
+
+    def _on_profiles_reordered(self, ordered_keys):
+        self.win.config.reorder_profiles(ordered_keys)
+        self.win.notify_profiles_changed()
+
+    def update_apply_button_state(self):
+        if not self._current_key:
+            return
+        is_active = self._current_key == self.win.pm.get_active()
+        self.apply_btn.setText(t("profiles.active") if is_active else t("profiles.apply_now"))
+        self.apply_btn.setEnabled(not is_active)
 
     def _select_profile(self, key):
         if key == self._current_key:
@@ -469,6 +689,7 @@ class _ProfilesPage(_BaseSettingsPage):
         self.refresh_card.combo.setCurrentIndex(idx)
         self.refresh_card.combo.blockSignals(False)
         self._loading = False
+        self.update_apply_button_state()
 
     def sync_profile_hotkey(self, key, combo):
         """Called by HotkeysPage to keep the displayed hotkey in sync."""
@@ -515,7 +736,7 @@ class _ProfilesPage(_BaseSettingsPage):
         if self.win._on_profiles_changed:
             self.win._on_profiles_changed()
 
-    def _persist_current_profile(self):
+    def _persist_current_profile(self, apply_if_active=True):
         if not self._current_key:
             return
         name = self._current_key
@@ -530,16 +751,25 @@ class _ProfilesPage(_BaseSettingsPage):
         self.win.config.set_profile(name, profile)
 
         # If editing the currently active profile, apply asynchronously
-        if name == self.win.pm.get_active():
+        if apply_if_active and name == self.win.pm.get_active():
             run_async(lambda: self.win.pm.switch(name))
 
-    def _apply_preview(self):
-        b = self.brightness_card.value()
-        k = self.temp_card.value()
-        if self.win.config.get("ambient_mode", False):
-            self.win.disable_ambient_from_manual_colour()
-        run_async(lambda: self.win.pm.apply_preview(b, k))
-        self.win.show_info(t("profiles.preview", brightness=b, kelvin=k))
+    def _apply_current_profile(self):
+        if not self._current_key:
+            return
+        name = self._current_key
+        if name == self.win.pm.get_active():
+            self.update_apply_button_state()
+            return
+        if self._autosave_timer.isActive():
+            self._autosave_timer.stop()
+        self._persist_current_profile(apply_if_active=False)
+        self.apply_btn.setEnabled(False)
+        self.apply_btn.setText(t("profiles.active"))
+        run_async(
+            lambda: self.win.pm.switch(name, force=True),
+            on_result=lambda _: self.update_apply_button_state(),
+        )
 
     def _add_profile(self):
         dlg = _NewProfileDialog(self.win)
@@ -1812,10 +2042,13 @@ class SettingsWindow(FluentWindow):
         if interface is self.displays_page:
             self.displays_page.update_quick_state()
             QTimer.singleShot(60, lambda: self.displays_page.refresh_displays_async(force=False))
+        elif interface is self.profiles_page:
+            self.profiles_page.update_apply_button_state()
 
     def refresh_displays_if_visible(self):
         """Always update cached status text; poll hardware only when Displays page is visible."""
         self.displays_page.update_quick_state()
+        self.profiles_page.update_apply_button_state()
         if self.isVisible() and self.stackedWidget.currentWidget() is self.displays_page:
             self.displays_page.refresh_displays_async(force=False)
 

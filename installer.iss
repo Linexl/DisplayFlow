@@ -4,7 +4,7 @@
 
 #define MyAppName "DisplayFlow"
 #ifndef MyAppVersion
-  #define MyAppVersion "2.0.7"
+  #define MyAppVersion "2.0.8"
 #endif
 #define MyAppPublisher "Linexl"
 #define MyAppURL "https://github.com/Linexl/DisplayFlow"

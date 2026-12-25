@@ -70,7 +70,7 @@
     "transition_desc": "控制切换场景或调整亮度时的平滑过渡更新速度（0 为立即生效）。"
   },
   "profiles": {
-    "subtitle": "为每个场景配置独立的亮度、色温、刷新率与快捷键。",
+    "subtitle": "为每个场景配置独立的亮度、色温、刷新率与快捷键，支持拖动场景按钮调整顺序。",
     "add": "新建",
     "delete": "删除",
     "brightness": "亮度",
@@ -83,6 +83,7 @@
     "record": "录制",
     "press_keys": "请按下按键...",
     "apply_now": "立即应用",
+    "active": "已激活",
     "save": "保存",
     "restore_defaults": "恢复默认配置",
     "preview": "预览：亮度 {brightness}%，色温 {kelvin}K",

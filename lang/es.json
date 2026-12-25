@@ -70,7 +70,7 @@
     "transition_desc": "Controla la suavidad del cambio de brillo y temperatura de color al cambiar de perfil (0 para instantáneo)."
   },
   "profiles": {
-    "subtitle": "Administra el brillo, la temperatura de color, la frecuencia de actualización y los atajos por perfil.",
+    "subtitle": "Administra el brillo, la temperatura de color, la frecuencia de actualización y los atajos por perfil. Arrastra los botones para reordenarlos.",
     "add": "Añadir",
     "delete": "Eliminar",
     "brightness": "Brillo",
@@ -83,6 +83,7 @@
     "record": "Grabar",
     "press_keys": "Pulsa las teclas...",
     "apply_now": "Aplicar ahora",
+    "active": "Activo",
     "save": "Guardar",
     "restore_defaults": "Restaurar perfiles predeterminados",
     "preview": "Vista previa: brillo {brightness}%, {kelvin}K",

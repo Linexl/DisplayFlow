@@ -70,7 +70,7 @@
     "transition_desc": "Contrôle la fluidité des changements de luminosité et de couleur lors du changement de profil (0 pour instantané)."
   },
   "profiles": {
-    "subtitle": "Gérez la luminosité, la température de couleur, le taux de rafraîchissement et les raccourcis pour chaque profil.",
+    "subtitle": "Gérez la luminosité, la température de couleur, le taux de rafraîchissement et les raccourcis par profil. Faites glisser les boutons pour les réorganiser.",
     "add": "Ajouter",
     "delete": "Supprimer",
     "brightness": "Luminosité",
@@ -83,6 +83,7 @@
     "record": "Enregistrer",
     "press_keys": "Appuyez sur les touches...",
     "apply_now": "Appliquer",
+    "active": "Actif",
     "save": "Enregistrer",
     "restore_defaults": "Restaurer les profils par défaut",
     "preview": "Aperçu : luminosité {brightness}%, {kelvin}K",

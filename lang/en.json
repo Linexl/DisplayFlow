@@ -70,7 +70,7 @@
     "transition_desc": "Controls how smoothly brightness and colour temperature update when switching profiles (0 for instant)."
   },
   "profiles": {
-    "subtitle": "Manage display brightness, colour temperature, refresh rate, and hotkeys per profile.",
+    "subtitle": "Manage brightness, colour temperature, refresh rate, and hotkeys per profile. Drag profile buttons to reorder.",
     "add": "Add",
     "delete": "Delete",
     "brightness": "Brightness",
@@ -83,6 +83,7 @@
     "record": "Record",
     "press_keys": "Press keys...",
     "apply_now": "Apply Now",
+    "active": "Active",
     "save": "Save",
     "restore_defaults": "Restore Default Profiles",
     "preview": "Preview: {brightness}% brightness, {kelvin}K",
