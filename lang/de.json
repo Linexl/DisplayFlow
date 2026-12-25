@@ -5,7 +5,7 @@
     "author": "Machine translated — contributions welcome"
   },
   "app": {
-    "name": "DisplayPal",
+    "name": "DisplayFlow",
     "by": "von MouseWheel Digital"
   },
   "tray": {
@@ -18,7 +18,7 @@
     "quit": "Beenden"
   },
   "settings": {
-    "title": "DisplayPal \u2014 Einstellungen",
+    "title": "DisplayFlow \u2014 Einstellungen",
     "tabs": {
       "profiles": "Profile",
       "schedule": "Zeitplan",
@@ -99,7 +99,7 @@
     "monitors": "{count} Monitor(e)",
     "language": "Sprache",
     "donate": "Kaffee spendieren",
-    "version": "DisplayPal v1.2.2 \u2014 MouseWheel Digital"
+    "version": "DisplayFlow v2.0.0 \u2014 Linexl"
   },
   "stats": {
     "title": "Nutzungsstatistiken",
@@ -109,7 +109,7 @@
     "no_data": "Noch keine Daten"
   },
   "first_run": {
-    "welcome": "Willkommen bei DisplayPal",
+    "welcome": "Willkommen bei DisplayFlow",
     "checking": "Systemprufungen werden ausgefuhrt...",
     "tip": "Tipp: Rechtsklick auf das Tray-Symbol zum Profilwechsel\noder Ctrl+Alt+1/2/3 fur schnelles Umschalten.",
     "got_it": "Verstanden!",

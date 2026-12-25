@@ -1,4 +1,4 @@
-"""Generate a simple tray icon for DisplayPal."""
+"""Generate a simple tray icon for DisplayFlow."""
 from PIL import Image, ImageDraw, ImageFont
 
 def create_icon(size=256):

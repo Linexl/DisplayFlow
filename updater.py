@@ -1,5 +1,5 @@
 """
-DisplayPal — Update Checker
+DisplayFlow — Update Checker
 Checks GitHub releases for new versions on startup.
 """
 
@@ -7,9 +7,10 @@ import threading
 import urllib.request
 import json
 
-CURRENT_VERSION = "1.2.2"
-GITHUB_REPO = "MorlachAU/DisplayPal"
+CURRENT_VERSION = "2.0.0"
+GITHUB_REPO = "Linexl/DisplayFlow"
 RELEASES_URL = f"https://api.github.com/repos/{GITHUB_REPO}/releases/latest"
+RELEASES_PAGE_URL = f"https://github.com/{GITHUB_REPO}/releases"
 
 
 def _parse_version(version_str):
@@ -29,7 +30,7 @@ def check_for_update(callback):
         try:
             req = urllib.request.Request(
                 RELEASES_URL,
-                headers={"User-Agent": "DisplayPal-UpdateCheck"}
+                headers={"User-Agent": "DisplayFlow-UpdateCheck"}
             )
             response = urllib.request.urlopen(req, timeout=10)
             data = json.loads(response.read().decode())

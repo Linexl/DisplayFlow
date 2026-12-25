@@ -1,5 +1,5 @@
 """
-DisplayPal — Async Workers & Hardware Dispatcher
+DisplayFlow — Async Workers & Hardware Dispatcher
 Keeps all DDC/CI, WMI, hotkey reload, and network calls off the Qt UI thread.
 """
 
@@ -32,11 +32,20 @@ class Worker(QRunnable):
     def run(self):
         try:
             result = self.fn(*self.args, **self.kwargs)
-            self.signals.finished.emit(result)
+            try:
+                self.signals.finished.emit(result)
+            except RuntimeError:
+                pass
         except Exception as exc:
-            self.signals.error.emit(str(exc))
+            try:
+                self.signals.error.emit(str(exc))
+            except RuntimeError:
+                pass
         finally:
-            self.signals.done.emit()
+            try:
+                self.signals.done.emit()
+            except RuntimeError:
+                pass
 
 
 def run_async(fn, on_result=None, on_error=None, *args, **kwargs):
@@ -65,7 +74,7 @@ class HardwareDispatcher(QObject):
     def __init__(self, debounce_ms=40, parent=None):
         super().__init__(parent)
         self._debounce_ms = debounce_ms
-        self._pending_brightness = {}   # monitor_index (or None) -> value
+        self._pending_brightness = None
         self._pending_colour = None
         self._lock = threading.Lock()
         self._writing = False
@@ -75,10 +84,10 @@ class HardwareDispatcher(QObject):
         self._timer.setInterval(self._debounce_ms)
         self._timer.timeout.connect(self._flush)
 
-    def schedule_brightness(self, value, monitor_index=None):
+    def schedule_brightness(self, value):
         """Queue a brightness change (coalesces rapid slider drags)."""
         with self._lock:
-            self._pending_brightness[monitor_index] = int(value)
+            self._pending_brightness = int(value)
         if not self._timer.isActive():
             self._timer.start()
 
@@ -94,24 +103,24 @@ class HardwareDispatcher(QObject):
             if self._writing:
                 self._timer.start()
                 return
-            if not self._pending_brightness and self._pending_colour is None:
+            if self._pending_brightness is None and self._pending_colour is None:
                 return
-            b_batch = dict(self._pending_brightness)
-            self._pending_brightness.clear()
+            b_val = self._pending_brightness
+            self._pending_brightness = None
             c_val = self._pending_colour
             self._pending_colour = None
             self._writing = True
 
         def execute():
-            for idx, val in b_batch.items():
-                display.set_brightness(val, monitor_index=idx)
+            if b_val is not None:
+                display.set_brightness(b_val)
             if c_val is not None:
                 display.set_colour_temperature(c_val)
 
         def on_done(_=None):
             with self._lock:
                 self._writing = False
-                has_more = bool(self._pending_brightness) or (self._pending_colour is not None)
+                has_more = (self._pending_brightness is not None) or (self._pending_colour is not None)
             if has_more:
                 self._timer.start(0)
 

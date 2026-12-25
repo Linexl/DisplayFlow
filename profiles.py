@@ -1,5 +1,5 @@
 """
-DisplayPal — Profile Management
+DisplayFlow — Profile Management
 Switches between named profiles, applying display settings.
 """
 
@@ -11,8 +11,10 @@ class ProfileManager:
     def __init__(self, config):
         self.config = config
         self._lock = threading.Lock()
-        self.on_switch = None  # callback(profile_name) — set after construction
-        self.on_lock_change = None  # callback(locked: bool) — set after construction
+        self.on_switch = None          # callback(profile_name) — set after construction
+        self.on_lock_change = None     # callback(locked: bool) — set after construction
+        self.on_dim_change = None      # callback(dimmed: bool) — set after construction
+        self.on_ambient_change = None  # callback(ambient: bool) — set after construction
 
     def switch(self, profile_name, force=False):
         """Switch to a named profile. Returns True on success.
@@ -44,14 +46,33 @@ class ProfileManager:
             # Un-dim if dimmed
             if display.is_dimmed():
                 display.toggle_quick_dim()
+                if self.on_dim_change:
+                    try:
+                        self.on_dim_change(False)
+                    except Exception:
+                        pass
 
-            success = display.apply_profile(brightness, colour_temp, transition_ms)
+            # Manual switch disables ambient mode so states stay consistent
+            if force and self.config.get("ambient_mode", False):
+                self.config.set("ambient_mode", False)
+                if self.on_ambient_change:
+                    try:
+                        self.on_ambient_change(False)
+                    except Exception:
+                        pass
 
-            # Apply refresh rate only if different from current (0 = don't change)
-            if refresh_rate > 0:
+            # While Ambient mode is active, automatic/scheduled switches keep ambient colour temp
+            apply_colour = bool(force) or (not bool(self.config.get("ambient_mode", False)))
+            success = display.apply_profile(
+                brightness, colour_temp, transition_ms, apply_colour=apply_colour
+            )
+
+            # Apply refresh rate (0 = highest available refresh rate)
+            target_rate = refresh_rate if refresh_rate > 0 else display.get_max_refresh_rate()
+            if target_rate and target_rate > 0:
                 current_rate = display.get_refresh_rate()
-                if current_rate != refresh_rate:
-                    display.set_refresh_rate(refresh_rate)
+                if current_rate != target_rate:
+                    display.set_refresh_rate(target_rate)
 
             if success:
                 self.config.set_active_profile(profile_name)

@@ -1,31 +1,27 @@
-; DisplayPal — Inno Setup Installer Script
+; DisplayFlow — Inno Setup Installer Script
 ; Requires Inno Setup 6+ (https://jrsoftware.org/isinfo.php)
 ; Compile with: ISCC.exe installer.iss
 
-#define MyAppName "DisplayPal"
-#define MyAppVersion "1.2.2"
-#define MyAppPublisher "MouseWheel Digital"
-#define MyAppURL "https://www.mousewheeldigital.com/"
-#define MyAppExeName "DisplayPal.exe"
-#define MyAppSourceDir "dist\DisplayPal"
+#define MyAppName "DisplayFlow"
+#define MyAppVersion "2.0.0"
+#define MyAppPublisher "Linexl"
+#define MyAppURL "https://github.com/Linexl/DisplayFlow"
+#define MyAppExeName "DisplayFlow.exe"
+#define MyAppSourceDir "dist\DisplayFlow"
 
 [Setup]
-; NOTE: AppId is intentionally kept from the DisplayManager era so that
-; installing DisplayPal over an existing DisplayManager install performs
-; a clean upgrade (uninstalls the old one, removes old shortcuts, then
-; installs the new one).
-AppId={{8E4F2B3A-1C5D-4E6F-A7B8-9D0E1F2A3B4C}
+AppId={{D4F7A21E-9B3C-4E81-A6F2-5C8D3E1B7A90}
 AppName={#MyAppName}
 AppVersion={#MyAppVersion}
 AppPublisher={#MyAppPublisher}
 AppPublisherURL={#MyAppURL}
-AppSupportURL=https://github.com/MorlachAU/DisplayPal
+AppSupportURL=https://github.com/Linexl/DisplayFlow
 DefaultDirName={commonpf}\{#MyAppName}
 DefaultGroupName={#MyAppName}
 AllowNoIcons=yes
 LicenseFile=LICENSE
 OutputDir=installer_output
-OutputBaseFilename=DisplayPal_Setup
+OutputBaseFilename=DisplayFlow_Setup
 SetupIconFile=assets\icon.ico
 Compression=lzma2
 SolidCompression=yes

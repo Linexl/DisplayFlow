@@ -1,5 +1,5 @@
 """
-DisplayPal — App-Aware Detection Engine
+DisplayFlow — App-Aware Detection Engine
 Detects running games and mapped applications to auto-switch profiles.
 
 Detection layers (GPU-vendor independent):
@@ -148,6 +148,33 @@ def is_known_game(exe_path):
         return exe_path.lower() in _known_game_exes
 
 
+def get_detected_games():
+    """Return (scanned, [(exe_basename, full_path), ...]) sorted by basename."""
+    with _known_games_lock:
+        scanned = _games_scanned
+        paths = list(_known_game_exes)
+    items = sorted(((os.path.basename(p), p) for p in paths), key=lambda x: x[0].lower())
+    return scanned, items
+
+
+def get_detected_productivity_apps():
+    """Return (running_exes, all_known_exes) for productivity apps."""
+    known = sorted(AppDetector.PRODUCTIVITY_APPS)
+    known_set = AppDetector.PRODUCTIVITY_APPS
+    running = set()
+    try:
+        for proc in psutil.process_iter(["name"]):
+            try:
+                name = (proc.info.get("name") or "").lower()
+                if name and name in known_set:
+                    running.add(name)
+            except (psutil.AccessDenied, psutil.NoSuchProcess, psutil.ZombieProcess):
+                pass
+    except Exception:
+        pass
+    return sorted(running), known
+
+
 # ============================================================
 # Fullscreen Detection (GPU-independent)
 # ============================================================
@@ -256,6 +283,12 @@ class AppDetector:
         self._pre_app_profile = None  # profile before app-aware switched
         self._active_app_exe = None   # exe path of the app we switched for
         self._active_app_pid = None   # PID to monitor for exit
+        self._active_priority = 0     # 3=custom rule, 2=game, 1=productivity, 0=none
+        self.on_high_priority_exit = None  # callback() to resume ambient mode after game/custom exit
+
+    def is_high_priority_active(self):
+        """Return True when a game or custom-rule app currently holds priority (>= 2)."""
+        return bool(self._active_app_pid is not None and self._active_priority >= 2)
 
     def start(self):
         """Start the detection thread."""
@@ -351,73 +384,87 @@ class AppDetector:
 
         return False
 
+    def _classify_foreground(self, exe_path):
+        """Classify foreground exe by strict priority: custom (3) > game (2) > productivity (1)."""
+        if not exe_path:
+            return 0, None
+
+        user_profile = self._check_user_rules(exe_path)
+        if user_profile:
+            return 3, user_profile
+
+        if self.config.get("game_detect_enabled", True) and self._detect_game(exe_path):
+            return 2, self.config.get("game_detect_profile", "Game")
+
+        if self.config.get("productivity_detect_enabled", False) and self._detect_productivity(exe_path):
+            return 1, self.config.get("productivity_detect_profile", "Work")
+
+        return 0, None
+
     def _run_loop(self):
-        """Poll foreground app every 3 seconds."""
+        """Poll foreground app every 3 seconds with priority & anti-flicker latching."""
         while not self._stop_event.is_set():
             self._stop_event.wait(3)
             if self._stop_event.is_set():
                 break
 
             if not self.config.get("app_aware_enabled", False):
+                self._active_app_exe = None
+                self._active_app_pid = None
+                self._active_priority = 0
                 continue
 
-            # If we already switched for an app, check if it's still running
-            if self._active_app_pid is not None:
-                if psutil.pid_exists(self._active_app_pid):
-                    # App still running — stay on current profile even if alt-tabbed
-                    continue
-                else:
-                    # App closed — revert to previous profile
-                    self._active_app_exe = None
-                    self._active_app_pid = None
-                    if self._pre_app_profile is not None:
-                        revert_to = self._pre_app_profile
-                        self._pre_app_profile = None
-                        self._app_switch(revert_to)
-                    continue
+            # If the tracked app exited, check foreground or revert to pre-app profile
+            if self._active_app_pid is not None and not psutil.pid_exists(self._active_app_pid):
+                was_high_prio = self._active_priority >= 2
+                self._active_app_exe = None
+                self._active_app_pid = None
+                self._active_priority = 0
 
-            # No active tracked app — check foreground for new matches
+                exe_now = get_foreground_exe()
+                prio_now, profile_now = self._classify_foreground(exe_now)
+                if prio_now > 0 and profile_now:
+                    self._active_app_exe = exe_now
+                    self._active_app_pid = self._get_foreground_pid()
+                    self._active_priority = prio_now
+                    if self.pm.get_active() != profile_now:
+                        self._app_switch(profile_now, priority=prio_now)
+                elif self._pre_app_profile is not None:
+                    revert_to = self._pre_app_profile
+                    self._pre_app_profile = None
+                    self._app_switch(revert_to, priority=0)
+                if was_high_prio and self._active_priority < 2 and self.on_high_priority_exit:
+                    try:
+                        self.on_high_priority_exit()
+                    except Exception:
+                        pass
+                continue
+
             exe_path = get_foreground_exe()
-            if not exe_path or exe_path == self._previous_exe:
+            if not exe_path:
                 continue
-            self._previous_exe = exe_path
-
-            # Get PID of foreground
             fg_pid = self._get_foreground_pid()
+            prio, target_profile = self._classify_foreground(exe_path)
 
-            # Check user rules first (highest priority)
-            user_profile = self._check_user_rules(exe_path)
-            if user_profile:
-                if self.pm.get_active() != user_profile:
-                    if self._pre_app_profile is None:
-                        self._pre_app_profile = self.pm.get_active()
+            if self._active_app_pid is not None:
+                # Only preempt when a strictly higher-priority app comes to foreground
+                # (prevents brightness flickering when Alt-Tabbing between game and office apps)
+                if prio > self._active_priority and target_profile:
                     self._active_app_exe = exe_path
                     self._active_app_pid = fg_pid
-                    self._app_switch(user_profile)
+                    self._active_priority = prio
+                    if self.pm.get_active() != target_profile:
+                        self._app_switch(target_profile, priority=prio)
                 continue
 
-            # Check game detection (priority over productivity)
-            if self._detect_game(exe_path):
-                game_profile = self.config.get("game_detect_profile", "Game")
-                if self.pm.get_active() != game_profile:
-                    if self._pre_app_profile is None:
-                        self._pre_app_profile = self.pm.get_active()
-                    self._active_app_exe = exe_path
-                    self._active_app_pid = fg_pid
-                    self._app_switch(game_profile)
-                continue
-
-            # Check productivity detection
-            if (self.config.get("productivity_detect_enabled", False)
-                    and self._detect_productivity(exe_path)):
-                prod_profile = self.config.get("productivity_detect_profile", "Work")
-                if self.pm.get_active() != prod_profile:
-                    if self._pre_app_profile is None:
-                        self._pre_app_profile = self.pm.get_active()
-                    self._active_app_exe = exe_path
-                    self._active_app_pid = fg_pid
-                    self._app_switch(prod_profile)
-                continue
+            # No tracked app active — latch onto any matched foreground app
+            if prio > 0 and target_profile and self.pm.get_active() != target_profile:
+                if self._pre_app_profile is None:
+                    self._pre_app_profile = self.pm.get_active()
+                self._active_app_exe = exe_path
+                self._active_app_pid = fg_pid
+                self._active_priority = prio
+                self._app_switch(target_profile, priority=prio)
 
     def _get_foreground_pid(self):
         """Get PID of the foreground window process."""
@@ -428,8 +475,9 @@ class AppDetector:
         _user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
         return pid.value if pid.value else None
 
-    def _app_switch(self, profile_name):
-        """Switch profile for app detection — bypasses lock without setting lock."""
+    def _app_switch(self, profile_name, priority=0):
+        """Switch profile for app detection — bypasses lock without setting lock.
+        Games and custom rules (priority >= 2) apply full colour temp and pause ambient."""
         profile = self.pm.config.get_profile(profile_name)
         if profile is None:
             return
@@ -442,12 +490,14 @@ class AppDetector:
         if display.is_dimmed():
             display.toggle_quick_dim()
 
-        display.apply_profile(brightness, colour_temp, transition_ms)
+        apply_colour = (priority >= 2) or (not bool(self.pm.config.get("ambient_mode", False)))
+        display.apply_profile(brightness, colour_temp, transition_ms, apply_colour=apply_colour)
 
-        if refresh_rate > 0:
+        target_rate = refresh_rate if refresh_rate > 0 else display.get_max_refresh_rate()
+        if target_rate and target_rate > 0:
             current_rate = display.get_refresh_rate()
-            if current_rate != refresh_rate:
-                display.set_refresh_rate(refresh_rate)
+            if current_rate != target_rate:
+                display.set_refresh_rate(target_rate)
 
         self.pm.config.set_active_profile(profile_name)
         if self.pm.on_switch:

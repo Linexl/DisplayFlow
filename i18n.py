@@ -1,11 +1,12 @@
 """
-DisplayPal — Internationalization (i18n)
+DisplayFlow — Internationalization (i18n)
 Simple JSON-based translation system with English fallback and locale detection.
 """
 
 import ctypes
 import json
 import locale
+import os
 import sys
 from pathlib import Path
 
@@ -71,44 +72,109 @@ def get_available_languages():
     return languages
 
 
+_LANGUAGE_ALIASES = {
+    "zh": "zh_CN",
+    "zh-cn": "zh_CN",
+    "zh_cn": "zh_CN",
+    "zh-hans": "zh_CN",
+    "zh-sg": "zh_CN",
+    "chinese": "zh_CN",
+    "简体中文": "zh_CN",
+    "en": "en",
+    "en-us": "en",
+    "en-gb": "en",
+    "english": "en",
+    "de": "de",
+    "deutsch": "de",
+    "german": "de",
+    "fr": "fr",
+    "francais": "fr",
+    "french": "fr",
+    "es": "es",
+    "espanol": "es",
+    "spanish": "es",
+    "ja": "ja",
+    "japanese": "ja",
+    "日本語": "ja",
+}
+
+
+def normalize_language_code(code):
+    """Normalize a language code or alias; unrecognized values heal to 'auto'."""
+    if code is None:
+        return "auto"
+    raw = str(code).strip()
+    if not raw or raw.lower() == "auto":
+        return "auto"
+
+    available = {c for c, _ in get_available_languages()}
+    if raw in available:
+        return raw
+
+    lower_map = {c.lower(): c for c in available}
+    low = raw.lower()
+    if low in lower_map:
+        return lower_map[low]
+
+    alias = _LANGUAGE_ALIASES.get(low)
+    if alias and alias in available:
+        return alias
+
+    return "auto"
+
+
 def detect_system_language():
     """Detect the best available language code from the OS locale."""
     available = {code for code, _ in get_available_languages()}
     matched = None
 
-    # Windows UI language ID
-    try:
-        lang_id = ctypes.windll.kernel32.GetUserDefaultUILanguage()
-        primary_id = lang_id & 0x3FF
-        primary_map = {
-            0x04: "zh_CN",
-            0x07: "de",
-            0x0C: "fr",
-            0x0A: "es",
-            0x11: "ja",
-        }
-        matched = primary_map.get(primary_id)
-    except Exception:
-        pass
+    primary_map = {
+        0x04: "zh_CN",
+        0x07: "de",
+        0x0C: "fr",
+        0x0A: "es",
+        0x11: "ja",
+    }
 
-    # Fallback to Python locale
-    if not matched:
+    # Windows UI language ID (user first, then system default)
+    for fn_name in ("GetUserDefaultUILanguage", "GetSystemDefaultUILanguage"):
+        if matched:
+            break
         try:
-            loc = locale.getlocale()[0] or ""
-            loc_lower = loc.lower()
-            prefix_map = [
-                ("zh", "zh_CN"),
-                ("de", "de"),
-                ("fr", "fr"),
-                ("es", "es"),
-                ("ja", "ja"),
-            ]
-            for prefix, code in prefix_map:
-                if loc_lower.startswith(prefix):
-                    matched = code
-                    break
+            fn = getattr(ctypes.windll.kernel32, fn_name)
+            lang_id = fn()
+            matched = primary_map.get(lang_id & 0x3FF)
         except Exception:
             pass
+
+    # Fallback to Python locale & environment variables
+    if not matched:
+        prefix_map = [
+            ("zh", "zh_CN"),
+            ("de", "de"),
+            ("fr", "fr"),
+            ("es", "es"),
+            ("ja", "ja"),
+        ]
+        candidates = []
+        try:
+            loc = locale.getlocale()[0]
+            if loc:
+                candidates.append(loc)
+        except Exception:
+            pass
+        for env_key in ("LC_ALL", "LANG"):
+            val = os.environ.get(env_key)
+            if val:
+                candidates.append(val)
+        for cand in candidates:
+            low = cand.lower()
+            for prefix, code in prefix_map:
+                if low.startswith(prefix):
+                    matched = code
+                    break
+            if matched:
+                break
 
     if matched and matched in available:
         return matched
@@ -116,17 +182,20 @@ def detect_system_language():
 
 
 def load_language(code):
-    """Load a language file by code (e.g., 'en', 'zh_CN', 'de', 'ja')."""
+    """Load a language file by code (e.g., 'auto', 'en', 'zh_CN', 'de', 'ja')."""
     global _current_lang, _lang_code
     _ensure_fallback()
-    lang_file = _lang_dir / f"{code}.json"
+    norm = normalize_language_code(code)
+    if norm == "auto":
+        norm = detect_system_language()
+    lang_file = _lang_dir / f"{norm}.json"
     if not lang_file.exists():
         lang_file = _lang_dir / "en.json"
-        code = "en"
+        norm = "en"
     try:
         with open(lang_file, "r", encoding="utf-8") as f:
             _current_lang = json.load(f)
-        _lang_code = code
+        _lang_code = norm
     except Exception:
         _current_lang = {}
         _lang_code = "en"

@@ -1,5 +1,5 @@
 """
-DisplayPal — Windows Auto-Start
+DisplayFlow — Windows Auto-Start
 Manages the registry Run key for starting with Windows.
 """
 
@@ -7,8 +7,8 @@ import sys
 import winreg
 from pathlib import Path
 
-APP_NAME = "DisplayPal"
-LEGACY_APP_NAME = "DisplayManager"
+APP_NAME = "DisplayFlow"
+LEGACY_APP_NAMES = ("DisplayPal", "DisplayManager")
 RUN_KEY = r"Software\Microsoft\Windows\CurrentVersion\Run"
 
 
@@ -64,13 +64,14 @@ def disable_autostart():
 
 
 def _cleanup_legacy():
-    """Remove the legacy DisplayManager autostart entry if present."""
+    """Remove legacy DisplayPal / DisplayManager autostart entries if present."""
     try:
         key = winreg.OpenKey(winreg.HKEY_CURRENT_USER, RUN_KEY, 0, winreg.KEY_SET_VALUE)
-        try:
-            winreg.DeleteValue(key, LEGACY_APP_NAME)
-        except FileNotFoundError:
-            pass
+        for legacy_name in LEGACY_APP_NAMES:
+            try:
+                winreg.DeleteValue(key, legacy_name)
+            except FileNotFoundError:
+                pass
         winreg.CloseKey(key)
     except OSError:
         pass

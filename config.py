@@ -1,5 +1,5 @@
 """
-DisplayPal — Configuration
+DisplayFlow — Configuration
 Thread-safe JSON config with defaults and deep-merge on load.
 """
 
@@ -10,20 +10,25 @@ from pathlib import Path
 
 
 DEFAULTS = {
-    "version": 1,
+    "version": 4,
     "active_profile": "Work",
     "transition_ms": 0,
     "auto_start": True,
     "schedule_enabled": False,
     "first_run_complete": False,
+    "hotkeys_enabled": True,
+    "hotkeys": {
+        "quick_dim": "ctrl+alt+d",
+        "lock": "ctrl+alt+l",
+    },
     "quick_dim_hotkey": "ctrl+alt+d",
     "profile_lock": False,
     "ambient_mode": False,
     "notifications_enabled": True,
     "profiles": {
-        "Work": {"brightness": 80, "colour_temp": 6500, "hotkey": "ctrl+alt+1", "refresh_rate": 60},
-        "Code": {"brightness": 50, "colour_temp": 5000, "hotkey": "ctrl+alt+2", "refresh_rate": 60},
-        "Game": {"brightness": 75, "colour_temp": 6500, "hotkey": "ctrl+alt+3", "refresh_rate": 100},
+        "Work": {"brightness": 80, "colour_temp": 6500, "hotkey": "ctrl+alt+1", "refresh_rate": 0},
+        "Code": {"brightness": 50, "colour_temp": 5000, "hotkey": "ctrl+alt+2", "refresh_rate": 0},
+        "Game": {"brightness": 75, "colour_temp": 6500, "hotkey": "ctrl+alt+3", "refresh_rate": 0},
         "Cinema": {"brightness": 30, "colour_temp": 3500, "hotkey": "ctrl+alt+4", "refresh_rate": 0},
     },
     "schedule_rules": [
@@ -32,40 +37,40 @@ DEFAULTS = {
     ],
     "sun_schedule": {
         "enabled": False,
-        "latitude": 0.0,
-        "longitude": 0.0,
+        "latitude": 39.90,
+        "longitude": 116.40,
         "sunrise_profile": "Work",
         "sunset_profile": "Code",
     },
-    "language": "en",
+    "language": "auto",
     "theme": "auto",
-    "mica_enabled": False,
-    "debug_mode": False,
+    "mica_enabled": True,
     "app_aware_enabled": True,
+    "game_detect_enabled": True,
     "game_detect_profile": "Game",
     "productivity_detect_enabled": False,
     "productivity_detect_profile": "Work",
     "app_rules": [],
-    "stats": {},
 }
 
 
 def _get_config_dir():
     """Get the config directory — uses AppData on Windows for proper permissions.
-    Migrates from legacy DisplayManager folder if present."""
+    Migrates from legacy DisplayPal / DisplayManager folders if present."""
     import os
     import shutil
     appdata = os.environ.get("APPDATA")
     if appdata:
-        config_dir = Path(appdata) / "DisplayPal"
-        legacy_dir = Path(appdata) / "DisplayManager"
-        # One-time migration from DisplayManager -> DisplayPal
-        if legacy_dir.exists() and not config_dir.exists():
-            try:
-                shutil.copytree(legacy_dir, config_dir)
-            except Exception:
-                config_dir.mkdir(parents=True, exist_ok=True)
-        else:
+        config_dir = Path(appdata) / "DisplayFlow"
+        if not config_dir.exists():
+            for legacy_name in ("DisplayPal", "DisplayManager"):
+                legacy_dir = Path(appdata) / legacy_name
+                if legacy_dir.exists():
+                    try:
+                        shutil.copytree(legacy_dir, config_dir)
+                        break
+                    except Exception:
+                        pass
             config_dir.mkdir(parents=True, exist_ok=True)
         return config_dir
     # Fallback: next to the script/exe
@@ -82,20 +87,39 @@ class Config:
         self.load()
 
     def load(self):
-        """Load config from disk, deep-merging with defaults."""
+        """Load config from disk, deep-merging with defaults and migrating v1 -> v2."""
         import i18n
         with self._lock:
             defaults = copy.deepcopy(DEFAULTS)
-            defaults["language"] = i18n.detect_system_language()
             if self._path.exists():
                 try:
                     with open(self._path, "r", encoding="utf-8") as f:
                         loaded = json.load(f)
                     self._data = self._deep_merge(defaults, loaded)
+                    # One-time migration from v1 configs
+                    loaded_ver = loaded.get("version", 1)
+                    if loaded_ver < 2:
+                        if loaded.get("language") == "en":
+                            self._data["language"] = "auto"
+                        if "hotkeys" not in loaded and loaded.get("quick_dim_hotkey"):
+                            self._data["hotkeys"]["quick_dim"] = loaded["quick_dim_hotkey"]
+                    if loaded_ver < 3:
+                        profiles = self._data.get("profiles", {})
+                        for name, old_default in (("Work", 60), ("Code", 60), ("Game", 100)):
+                            prof = profiles.get(name)
+                            if isinstance(prof, dict) and prof.get("refresh_rate") == old_default:
+                                prof["refresh_rate"] = 0
+                    if loaded_ver < 4:
+                        sun_cfg = self._data.get("sun_schedule")
+                        if isinstance(sun_cfg, dict) and sun_cfg.get("latitude", 0) == 0 and sun_cfg.get("longitude", 0) == 0:
+                            sun_cfg["latitude"] = 39.90
+                            sun_cfg["longitude"] = 116.40
+                        self._data["version"] = 4
                 except (json.JSONDecodeError, OSError):
                     self._data = defaults
             else:
                 self._data = defaults
+            self._data["language"] = i18n.normalize_language_code(self._data.get("language", "auto"))
             self._save_unlocked()
 
     def save(self):

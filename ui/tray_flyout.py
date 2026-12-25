@@ -1,27 +1,40 @@
 """
-DisplayPal — Twinkle Tray Style Quick Flyout
+DisplayFlow — Twinkle Tray Style Quick Flyout
 Frameless rounded Windows 11 popup triggered by left-clicking the tray icon.
+Features unified sliders, wrapping capsule profile pills, multi-monitor footer,
+ambient/dim/lock/settings toggles with hotkey-synced tooltips, and a smooth
+right-to-left slide-in entrance animation.
 """
 
+import math
 import time
-from PySide6.QtCore import QEvent, QPoint, Qt, QTimer, Signal
-from PySide6.QtGui import QColor, QCursor, QFont
+from PySide6.QtCore import (
+    QEasingCurve,
+    QParallelAnimationGroup,
+    QPoint,
+    QPointF,
+    QPropertyAnimation,
+    QRectF,
+    QSize,
+    Qt,
+    Signal,
+)
+from PySide6.QtGui import QColor, QCursor, QFont, QPainter, QPainterPath, QPen
 from PySide6.QtWidgets import (
     QApplication,
     QFrame,
-    QGraphicsDropShadowEffect,
     QHBoxLayout,
-    QLabel,
+    QLayout,
+    QToolButton,
     QVBoxLayout,
     QWidget,
 )
 from qfluentwidgets import (
     BodyLabel,
     CaptionLabel,
+    FlowLayout,
     FluentIcon as FIF,
     IconWidget,
-    PrimaryPushButton,
-    PushButton,
     Slider,
     StrongBodyLabel,
     TransparentToolButton,
@@ -29,81 +42,229 @@ from qfluentwidgets import (
     qconfig,
 )
 import display
+from hotkeys import format_hotkey_display
 from i18n import t, t_profile
-from ui.fluent_components import DebugBanner, make_divider, safe_icon
+from ui.fluent_components import DebugBanner, make_divider, set_slider_value_silently
 from ui.workers import HardwareDispatcher, run_async
 
 
-class _MonitorSliderRow(QWidget):
-    """Twinkle Tray style monitor row: icon + name, slider, large numeric value."""
+_SHADOW_MARGIN = 10
+_CORNER_RADIUS = 10
+_SLIDE_OFFSET_PX = 28
 
-    brightnessChanged = Signal(int, int)  # (monitor_index, value)
 
-    def __init__(self, index, name, brightness=70, parent=None):
+class _MonitorOutlineIcon(QWidget):
+    """Crisp vector monitor outline icon matching Twinkle Tray."""
+
+    def __init__(self, parent=None, size=16):
         super().__init__(parent)
-        self.monitor_index = index
+        self.setFixedSize(size, size)
+        qconfig.themeChanged.connect(lambda _: self.update())
 
-        layout = QVBoxLayout(self)
-        layout.setContentsMargins(0, 0, 0, 0)
-        layout.setSpacing(6)
+    def paintEvent(self, event):
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.Antialiasing)
+        color = QColor("#D0D0D0") if isDarkTheme() else QColor("#4A4A4A")
+        painter.setPen(QPen(color, 1.3, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
+        painter.setBrush(Qt.NoBrush)
 
-        # Header row: monitor icon + monitor name
-        top = QHBoxLayout()
-        top.setSpacing(8)
-        ico = IconWidget(safe_icon("DESKTOP", FIF.VIDEO), self)
-        ico.setFixedSize(18, 18)
-        top.addWidget(ico)
+        w, h = self.width(), self.height()
+        painter.drawRoundedRect(QRectF(1.5, 2.0, w - 3.0, h - 7.0), 1.8, 1.8)
+        cx = w / 2.0
+        painter.drawLine(QPointF(cx, h - 5.0), QPointF(cx, h - 2.2))
+        painter.drawLine(QPointF(cx - 3.4, h - 2.2), QPointF(cx + 3.4, h - 2.2))
+        painter.end()
 
-        self.name_label = BodyLabel(name, self)
-        self.name_label.setTextColor("#1A1A1A", "#F2F2F2")
-        top.addWidget(self.name_label, 1)
-        layout.addLayout(top)
 
-        # Slider + big numeric readout
-        bottom = QHBoxLayout()
-        bottom.setSpacing(12)
-        self.slider = Slider(Qt.Horizontal, self)
-        self.slider.setRange(0, 100)
-        val = 70 if brightness is None else int(max(0, min(100, brightness)))
-        self.slider.setValue(val)
-        bottom.addWidget(self.slider, 1)
+class _ProfilePillButton(QToolButton):
+    """Borderless capsule pill button for sleek wrapping profile selection."""
 
-        self.value_label = QLabel(str(val), self)
-        font = QFont()
-        font.setPointSize(16)
-        font.setWeight(QFont.Weight.DemiBold)
-        self.value_label.setFont(font)
-        self.value_label.setFixedWidth(40)
-        self.value_label.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
-        bottom.addWidget(self.value_label)
+    def __init__(self, text, active=False, parent=None):
+        super().__init__(parent)
+        self._text = text
+        self._active = bool(active)
+        self._hovered = False
+        self.setFixedHeight(28)
+        self.setCursor(Qt.PointingHandCursor)
+        self.setAttribute(Qt.WA_Hover, True)
+        self.setToolTipDuration(4000)
 
-        layout.addLayout(bottom)
+        font = QFont(self.font())
+        font.setPointSize(9)
+        font.setWeight(QFont.Weight.DemiBold if self._active else QFont.Weight.Normal)
+        self.setFont(font)
 
-        self.slider.valueChanged.connect(self._on_value)
-        self._apply_theme()
+        qconfig.themeChanged.connect(lambda _: self.update())
 
-    def _on_value(self, value):
-        self.value_label.setText(str(int(value)))
-        self.brightnessChanged.emit(self.monitor_index, int(value))
+    def set_active(self, active):
+        active = bool(active)
+        if self._active != active:
+            self._active = active
+            font = QFont(self.font())
+            font.setWeight(QFont.Weight.DemiBold if self._active else QFont.Weight.Normal)
+            self.setFont(font)
+            self.updateGeometry()
+            self.update()
 
-    def set_brightness(self, value):
-        if value is None:
-            return
-        v = int(max(0, min(100, value)))
-        self.slider.blockSignals(True)
-        self.slider.setValue(v)
-        self.value_label.setText(str(v))
-        self.slider.blockSignals(False)
+    def sizeHint(self):
+        fm = self.fontMetrics()
+        w = max(56, fm.horizontalAdvance(self._text) + 26)
+        return QSize(w, 28)
 
-    def _apply_theme(self):
-        color = "#F2F2F2" if isDarkTheme() else "#1A1A1A"
-        self.value_label.setStyleSheet(f"color: {color}; background: transparent;")
+    def minimumSizeHint(self):
+        return self.sizeHint()
+
+    def enterEvent(self, event):
+        self._hovered = True
+        self.update()
+        super().enterEvent(event)
+
+    def leaveEvent(self, event):
+        self._hovered = False
+        self.update()
+        super().leaveEvent(event)
+
+    def paintEvent(self, event):
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.Antialiasing)
+        painter.setRenderHint(QPainter.TextAntialiasing)
+
+        rect = QRectF(0.5, 0.5, self.width() - 1.0, self.height() - 1.0)
+        radius = rect.height() / 2.0
+        dark = isDarkTheme()
+
+        if self._active:
+            bg = QColor("#106EBE") if self._hovered else QColor("#0078D4")
+            fg = QColor("#FFFFFF")
+        elif self._hovered:
+            bg = QColor(255, 255, 255, 30) if dark else QColor(0, 0, 0, 22)
+            fg = QColor("#FFFFFF") if dark else QColor("#111111")
+        else:
+            bg = QColor(255, 255, 255, 16) if dark else QColor(0, 0, 0, 11)
+            fg = QColor("#E4E4E4") if dark else QColor("#242424")
+
+        painter.setPen(Qt.NoPen)
+        painter.setBrush(bg)
+        painter.drawRoundedRect(rect, radius, radius)
+
+        painter.setFont(self.font())
+        painter.setPen(fg)
+        painter.drawText(rect, Qt.AlignCenter, self._text)
+        painter.end()
+
+
+class _FlyoutToggleButton(QToolButton):
+    """Unified footer toggle button with crisp vector ambient/moon/padlock icons.
+    Active state highlights the icon stroke in accent blue with a subtle tinted pill."""
+
+    def __init__(self, icon_kind="moon", parent=None, size=32):
+        super().__init__(parent)
+        self._icon_kind = icon_kind
+        self._active = False
+        self._hovered = False
+        self.setFixedSize(size, size)
+        self.setCursor(Qt.PointingHandCursor)
+        self.setAttribute(Qt.WA_Hover, True)
+        self.setToolTipDuration(4000)
+        qconfig.themeChanged.connect(lambda _: self.update())
+
+    def set_active(self, active):
+        active = bool(active)
+        if self._active != active:
+            self._active = active
+            self.update()
+
+    def is_active(self):
+        return self._active
+
+    def enterEvent(self, event):
+        self._hovered = True
+        self.update()
+        super().enterEvent(event)
+
+    def leaveEvent(self, event):
+        self._hovered = False
+        self.update()
+        super().leaveEvent(event)
+
+    def paintEvent(self, event):
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.Antialiasing)
+
+        rect = QRectF(1, 1, self.width() - 2, self.height() - 2)
+        dark = isDarkTheme()
+
+        if self._active:
+            bg = QColor(76, 194, 255, 42) if dark else QColor(0, 120, 212, 26)
+            if self._hovered:
+                bg = QColor(76, 194, 255, 62) if dark else QColor(0, 120, 212, 42)
+            painter.setPen(Qt.NoPen)
+            painter.setBrush(bg)
+            painter.drawRoundedRect(rect, 6, 6)
+        elif self._hovered:
+            bg = QColor(255, 255, 255, 22) if dark else QColor(0, 0, 0, 15)
+            painter.setPen(Qt.NoPen)
+            painter.setBrush(bg)
+            painter.drawRoundedRect(rect, 6, 6)
+
+        if self._active:
+            fg = QColor("#4CC2FF") if dark else QColor("#0078D4")
+        else:
+            fg = QColor("#E8E8E8") if dark else QColor("#242424")
+
+        pen = QPen(fg, 1.45, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin)
+        painter.setPen(pen)
+        painter.setBrush(Qt.NoBrush)
+
+        cx = self.width() / 2.0
+        cy = self.height() / 2.0
+
+        if self._icon_kind == "ambient":
+            # Crisp sun outline representing Ambient Mode
+            painter.drawEllipse(QPointF(cx, cy), 3.6, 3.6)
+            for i in range(8):
+                ang = i * (math.pi / 4.0)
+                dx = math.cos(ang)
+                dy = math.sin(ang)
+                painter.drawLine(
+                    QPointF(cx + dx * 5.8, cy + dy * 5.8),
+                    QPointF(cx + dx * 7.6, cy + dy * 7.6),
+                )
+        elif self._icon_kind == "moon":
+            outer = QPainterPath()
+            outer.addEllipse(QPointF(cx, cy), 6.2, 6.2)
+            cut = QPainterPath()
+            cut.addEllipse(QPointF(cx + 3.0, cy - 2.3), 5.3, 5.3)
+            painter.drawPath(outer.subtracted(cut))
+        elif self._icon_kind == "lock":
+            body = QRectF(cx - 5.2, cy - 0.8, 10.4, 7.6)
+            painter.drawRoundedRect(body, 1.8, 1.8)
+            shackle = QPainterPath()
+            if self._active:
+                shackle.moveTo(cx - 3.3, cy - 0.8)
+                shackle.lineTo(cx - 3.3, cy - 3.5)
+                shackle.arcTo(QRectF(cx - 3.3, cy - 6.8, 6.6, 6.6), 180, -180)
+                shackle.lineTo(cx + 3.3, cy - 0.8)
+            else:
+                shackle.moveTo(cx - 3.3, cy - 0.8)
+                shackle.lineTo(cx - 3.3, cy - 4.2)
+                shackle.arcTo(QRectF(cx - 3.3, cy - 7.5, 6.6, 6.6), 180, -180)
+                shackle.lineTo(cx + 3.3, cy - 2.6)
+            painter.drawPath(shackle)
+            painter.setBrush(fg)
+            painter.setPen(Qt.NoPen)
+            painter.drawEllipse(QPointF(cx, cy + 3.0), 1.1, 1.1)
+
+        painter.end()
 
 
 class TrayFlyout(QWidget):
-    """Floating Twinkle Tray style panel for quick display adjustments."""
+    """Floating Twinkle Tray style panel for quick unified display adjustments."""
 
     settingsRequested = Signal()
+    dimStateChanged = Signal(bool)
+    lockStateChanged = Signal(bool)
+    ambientStateChanged = Signal(bool)
 
     def __init__(self, profile_manager, config, dispatcher=None, parent=None):
         super().__init__(parent)
@@ -111,16 +272,16 @@ class TrayFlyout(QWidget):
         self.config = config
         self._dispatcher = dispatcher or HardwareDispatcher(debounce_ms=40, parent=self)
         self._last_hide_time = 0.0
-        self._monitor_rows = {}
         self._profile_buttons = {}
-        self._cached_monitors = []
+        self._cached_monitor = None
         self._refreshing = False
+        self._open_ani = None
 
         self.setWindowFlags(
-            Qt.Tool | Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint | Qt.NoDropShadowWindowHint
+            Qt.Popup | Qt.FramelessWindowHint | Qt.NoDropShadowWindowHint
         )
         self.setAttribute(Qt.WA_TranslucentBackground, True)
-        self.setFixedWidth(364)
+        self.setFixedWidth(368 + _SHADOW_MARGIN * 2)
 
         self._build_ui()
         qconfig.themeChanged.connect(lambda _: self._apply_theme())
@@ -128,276 +289,465 @@ class TrayFlyout(QWidget):
 
     def _build_ui(self):
         outer = QVBoxLayout(self)
-        outer.setContentsMargins(10, 10, 10, 10)
+        outer.setContentsMargins(_SHADOW_MARGIN, _SHADOW_MARGIN, _SHADOW_MARGIN, _SHADOW_MARGIN)
+        outer.setSpacing(0)
+        outer.setSizeConstraint(QLayout.SetNoConstraint)
 
-        # Rounded surface container with shadow
-        self._surface = QFrame(self)
-        self._surface.setObjectName("flyoutSurface")
-        shadow = QGraphicsDropShadowEffect(self._surface)
-        shadow.setBlurRadius(22)
-        shadow.setOffset(0, 6)
-        shadow.setColor(QColor(0, 0, 0, 75))
-        self._surface.setGraphicsEffect(shadow)
-        outer.addWidget(self._surface)
+        self._card = QWidget(self)
+        self._card.setObjectName("flyoutCard")
+        outer.addWidget(self._card)
 
-        surface_layout = QVBoxLayout(self._surface)
-        surface_layout.setContentsMargins(0, 0, 0, 0)
-        surface_layout.setSpacing(0)
+        card_layout = QVBoxLayout(self._card)
+        card_layout.setContentsMargins(0, 0, 0, 0)
+        card_layout.setSpacing(0)
 
         # Main body
-        self._body = QWidget(self._surface)
+        self._body = QWidget(self._card)
         self._body_layout = QVBoxLayout(self._body)
         self._body_layout.setContentsMargins(18, 16, 18, 14)
         self._body_layout.setSpacing(12)
-        surface_layout.addWidget(self._body)
+        card_layout.addWidget(self._body)
 
-        # Debug mode banner
+        # Debug mode banner (only visible when launched with --debug CLI flag)
         self._debug_banner = DebugBanner(self._body)
         self._debug_banner.setVisible(display.is_debug_mode())
         self._body_layout.addWidget(self._debug_banner)
 
-        # Dynamic monitor brightness rows container
-        self._monitors_container = QVBoxLayout()
-        self._monitors_container.setSpacing(12)
-        self._body_layout.addLayout(self._monitors_container)
+        # Unified Brightness block (value readout top-right)
+        br_box = QVBoxLayout()
+        br_box.setContentsMargins(0, 0, 0, 0)
+        br_box.setSpacing(6)
+        br_top = QHBoxLayout()
+        br_top.setSpacing(8)
+        br_ico = IconWidget(FIF.BRIGHTNESS, self._body)
+        br_ico.setFixedSize(16, 16)
+        br_top.addWidget(br_ico)
+        self._br_title = BodyLabel(t("displays.brightness"), self._body)
+        br_top.addWidget(self._br_title, 1)
+        self._br_value = StrongBodyLabel("70%", self._body)
+        br_top.addWidget(self._br_value)
+        br_box.addLayout(br_top)
 
-        self._no_monitors_label = CaptionLabel(t("flyout.no_monitors"), self._body)
-        self._no_monitors_label.setAlignment(Qt.AlignCenter)
-        self._no_monitors_label.setVisible(False)
-        self._body_layout.addWidget(self._no_monitors_label)
+        self._br_slider = Slider(Qt.Horizontal, self._body)
+        self._br_slider.setRange(0, 100)
+        set_slider_value_silently(self._br_slider, 70)
+        self._br_slider.valueChanged.connect(self._on_brightness_slider)
+        br_box.addWidget(self._br_slider)
+        self._body_layout.addLayout(br_box)
 
         # Divider before colour temp
         self._body_layout.addWidget(make_divider(self._body))
 
-        # Colour Temperature slider
+        # Unified Colour Temp block (value readout top-right)
         ct_box = QVBoxLayout()
+        ct_box.setContentsMargins(0, 0, 0, 0)
         ct_box.setSpacing(6)
         ct_top = QHBoxLayout()
         ct_top.setSpacing(8)
-        ct_ico = IconWidget(safe_icon("BRIGHTNESS", FIF.BRIGHTNESS), self._body)
+        ct_ico = IconWidget(FIF.CONSTRACT, self._body)
         ct_ico.setFixedSize(16, 16)
         ct_top.addWidget(ct_ico)
         self._ct_title = BodyLabel(t("tray.colour_temp"), self._body)
         ct_top.addWidget(self._ct_title, 1)
-        self._ct_value = StrongBodyLabel(f"{display.get_colour_temperature()}K", self._body)
+        self._ct_value = StrongBodyLabel(f"{int(display.get_colour_temperature())}K", self._body)
         ct_top.addWidget(self._ct_value)
         ct_box.addLayout(ct_top)
 
+        self._ct_ambient_hint = CaptionLabel(t("general.ambient_override_hint"), self._body)
+        self._ct_ambient_hint.setWordWrap(True)
+        self._ct_ambient_hint.setTextColor("#0078D4", "#4CC2FF")
+        self._ct_ambient_hint.setVisible(bool(self.config.get("ambient_mode", False)))
+        ct_box.addWidget(self._ct_ambient_hint)
+
         self._ct_slider = Slider(Qt.Horizontal, self._body)
         self._ct_slider.setRange(1200, 6500)
-        self._ct_slider.setValue(int(display.get_colour_temperature()))
+        set_slider_value_silently(self._ct_slider, int(display.get_colour_temperature()))
         self._ct_slider.valueChanged.connect(self._on_colour_slider)
         ct_box.addWidget(self._ct_slider)
         self._body_layout.addLayout(ct_box)
 
-        # Profile chips row
-        self._chips_layout = QHBoxLayout()
-        self._chips_layout.setSpacing(6)
-        self._body_layout.addLayout(self._chips_layout)
+        # Wrapping capsule profile pills (supports unlimited profiles)
+        self._chips_widget = QWidget(self._body)
+        self._chips_layout = FlowLayout(self._chips_widget, needAni=False)
+        self._chips_layout.setContentsMargins(0, 2, 0, 0)
+        self._chips_layout.setHorizontalSpacing(6)
+        self._chips_layout.setVerticalSpacing(6)
+        self._body_layout.addWidget(self._chips_widget)
         self._rebuild_profile_chips()
 
-        # Footer bar (Twinkle Tray style tinted bottom strip)
-        surface_layout.addWidget(make_divider(self._surface))
-        self._footer = QFrame(self._surface)
+        # Footer divider + tinted footer bar (monitor names left, action toggles right)
+        card_layout.addWidget(make_divider(self._card))
+        self._footer = QFrame(self._card)
         self._footer.setObjectName("flyoutFooter")
         footer_layout = QHBoxLayout(self._footer)
-        footer_layout.setContentsMargins(18, 10, 12, 10)
-        footer_layout.setSpacing(4)
+        footer_layout.setContentsMargins(18, 9, 12, 9)
+        footer_layout.setSpacing(6)
 
-        self._footer_title = CaptionLabel(t("flyout.title"), self._footer)
-        footer_layout.addWidget(self._footer_title, 1)
+        mon_col = QHBoxLayout()
+        mon_col.setContentsMargins(0, 0, 0, 0)
+        mon_col.setSpacing(7)
+        self._mon_icon = _MonitorOutlineIcon(self._footer, size=16)
+        mon_col.addWidget(self._mon_icon, 0, Qt.AlignVCenter)
+        self._monitor_names_label = CaptionLabel(t("flyout.no_monitors"), self._footer)
+        self._monitor_names_label.setWordWrap(True)
+        mon_col.addWidget(self._monitor_names_label, 1, Qt.AlignVCenter)
+        footer_layout.addLayout(mon_col, 1)
 
-        self._dim_btn = TransparentToolButton(safe_icon("QUIET_HOURS", FIF.CONSTRACT), self._footer)
-        self._dim_btn.setFixedSize(32, 32)
-        self._dim_btn.setToolTip(t("flyout.dim_tooltip"))
+        btns_row = QHBoxLayout()
+        btns_row.setContentsMargins(0, 0, 0, 0)
+        btns_row.setSpacing(3)
+
+        self._ambient_btn = _FlyoutToggleButton("ambient", self._footer, size=32)
+        self._ambient_btn.clicked.connect(self._on_ambient_clicked)
+        btns_row.addWidget(self._ambient_btn)
+
+        self._dim_btn = _FlyoutToggleButton("moon", self._footer, size=32)
         self._dim_btn.clicked.connect(self._on_dim_clicked)
-        footer_layout.addWidget(self._dim_btn)
+        btns_row.addWidget(self._dim_btn)
 
-        self._lock_btn = TransparentToolButton(safe_icon("LOCK", FIF.PIN), self._footer)
-        self._lock_btn.setFixedSize(32, 32)
-        self._lock_btn.setToolTip(t("flyout.lock_tooltip"))
+        self._lock_btn = _FlyoutToggleButton("lock", self._footer, size=32)
         self._lock_btn.clicked.connect(self._on_lock_clicked)
-        footer_layout.addWidget(self._lock_btn)
+        btns_row.addWidget(self._lock_btn)
 
-        self._settings_btn = TransparentToolButton(safe_icon("SETTING", FIF.SETTING), self._footer)
+        self._settings_btn = TransparentToolButton(FIF.SETTING, self._footer)
         self._settings_btn.setFixedSize(32, 32)
-        self._settings_btn.setToolTip(t("flyout.settings_tooltip"))
+        self._settings_btn.setToolTipDuration(4000)
         self._settings_btn.clicked.connect(self._on_settings_clicked)
-        footer_layout.addWidget(self._settings_btn)
+        btns_row.addWidget(self._settings_btn)
 
-        surface_layout.addWidget(self._footer)
+        footer_layout.addLayout(btns_row, 0)
+        card_layout.addWidget(self._footer)
+
+        self._update_tooltips()
+
+    def paintEvent(self, event):
+        """Draw soft layered shadow + rounded Fluent card strictly inside window rect."""
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.Antialiasing)
+
+        card_rect = QRectF(
+            _SHADOW_MARGIN,
+            _SHADOW_MARGIN,
+            self.width() - _SHADOW_MARGIN * 2,
+            self.height() - _SHADOW_MARGIN * 2,
+        )
+
+        shadow_alpha_base = 22 if isDarkTheme() else 14
+        for step in range(4, 0, -1):
+            spread = step * 1.8
+            s_rect = card_rect.adjusted(-spread, -spread + 1.5, spread, spread + 2.0)
+            alpha = int(shadow_alpha_base * (5 - step) / 4)
+            painter.setPen(Qt.NoPen)
+            painter.setBrush(QColor(0, 0, 0, alpha))
+            painter.drawRoundedRect(s_rect, _CORNER_RADIUS + spread * 0.4, _CORNER_RADIUS + spread * 0.4)
+
+        bg_color = QColor(40, 40, 40, 250) if isDarkTheme() else QColor(249, 249, 249, 252)
+        border_color = QColor(255, 255, 255, 32) if isDarkTheme() else QColor(0, 0, 0, 28)
+        painter.setBrush(bg_color)
+        painter.setPen(QPen(border_color, 1.0))
+        painter.drawRoundedRect(card_rect, _CORNER_RADIUS, _CORNER_RADIUS)
+
+        if self._footer.height() > 0:
+            clip_path = QPainterPath()
+            clip_path.addRoundedRect(
+                card_rect.adjusted(0.5, 0.5, -0.5, -0.5),
+                _CORNER_RADIUS - 0.5,
+                _CORNER_RADIUS - 0.5,
+            )
+            painter.setClipPath(clip_path)
+            footer_top = card_rect.bottom() - self._footer.height()
+            footer_rect = QRectF(
+                card_rect.left(),
+                footer_top,
+                card_rect.width(),
+                self._footer.height() + 1,
+            )
+            footer_color = QColor(30, 30, 30, 255) if isDarkTheme() else QColor(238, 238, 238, 255)
+            painter.setPen(Qt.NoPen)
+            painter.setBrush(footer_color)
+            painter.drawRect(footer_rect)
+
+        painter.end()
 
     def _apply_theme(self):
         try:
-            if isDarkTheme():
-                self._surface.setStyleSheet(
-                    "#flyoutSurface { background-color: rgba(36, 36, 36, 248); "
-                    "border: 1px solid rgba(255, 255, 255, 0.12); border-radius: 10px; }"
-                )
-                self._footer.setStyleSheet(
-                    "#flyoutFooter { background-color: rgba(28, 28, 28, 250); "
-                    "border-bottom-left-radius: 10px; border-bottom-right-radius: 10px; }"
+            dark = isDarkTheme()
+            self._card.setStyleSheet("QWidget#flyoutCard { background: transparent; }")
+            self._footer.setStyleSheet("QFrame#flyoutFooter { background: transparent; border: none; }")
+            if dark:
+                tip_qss = (
+                    "QToolTip { background-color: #2D2D2D; color: #F2F2F2; "
+                    "border: 1px solid rgba(255, 255, 255, 0.16); padding: 4px 8px; }"
                 )
             else:
-                self._surface.setStyleSheet(
-                    "#flyoutSurface { background-color: rgba(248, 248, 248, 250); "
-                    "border: 1px solid rgba(0, 0, 0, 0.10); border-radius: 10px; }"
+                tip_qss = (
+                    "QToolTip { background-color: #FBFBFB; color: #1A1A1A; "
+                    "border: 1px solid rgba(0, 0, 0, 0.14); padding: 4px 8px; }"
                 )
-                self._footer.setStyleSheet(
-                    "#flyoutFooter { background-color: rgba(238, 238, 238, 252); "
-                    "border-bottom-left-radius: 10px; border-bottom-right-radius: 10px; }"
-                )
-            for row in self._monitor_rows.values():
-                row._apply_theme()
+            self.setStyleSheet(tip_qss)
+            self.update()
         except RuntimeError:
             pass
 
-    def _rebuild_monitor_rows(self, monitors):
-        # Clear existing rows
-        while self._monitors_container.count():
-            item = self._monitors_container.takeAt(0)
-            w = item.widget()
-            if w is not None:
+    def _format_tooltip(self, base_text, hotkey_key=None):
+        """Append formatted hotkey ONLY when global hotkeys are enabled and key is bound."""
+        if hotkey_key and bool(self.config.get("hotkeys_enabled", True)):
+            hk_cfg = self.config.get("hotkeys", {}) or {}
+            formatted = format_hotkey_display(hk_cfg.get(hotkey_key, ""))
+            if formatted:
+                return f"{base_text} ({formatted})"
+        return base_text
+
+    def _update_tooltips(self):
+        locked = self.pm.is_locked()
+        self._ambient_btn.setToolTip(self._format_tooltip(t("flyout.ambient_tooltip")))
+        self._dim_btn.setToolTip(self._format_tooltip(t("flyout.dim_tooltip"), "quick_dim"))
+        lock_base = t("flyout.unlock_tooltip") if locked else t("flyout.lock_tooltip")
+        self._lock_btn.setToolTip(self._format_tooltip(lock_base, "lock"))
+        self._settings_btn.setToolTip(t("flyout.settings_tooltip"))
+
+    @staticmethod
+    def _clear_flow_layout(flow_layout):
+        while flow_layout.count():
+            item = flow_layout.takeAt(0)
+            w = item.widget() if hasattr(item, "widget") else item
+            if isinstance(w, QWidget):
+                w.hide()
+                w.setParent(None)
                 w.deleteLater()
-        self._monitor_rows.clear()
-
-        if not monitors:
-            self._no_monitors_label.setVisible(True)
-            self.adjustSize()
-            return
-
-        self._no_monitors_label.setVisible(False)
-        for info in monitors:
-            idx = info.get("index", 0)
-            name = info.get("name", f"Display {idx + 1}")
-            b = info.get("brightness")
-            row = _MonitorSliderRow(idx, name, b, self._body)
-            row.brightnessChanged.connect(self._on_monitor_brightness)
-            self._monitors_container.addWidget(row)
-            self._monitor_rows[idx] = row
-
-        self.adjustSize()
 
     def _rebuild_profile_chips(self):
-        while self._chips_layout.count():
-            item = self._chips_layout.takeAt(0)
-            w = item.widget()
-            if w is not None:
-                w.deleteLater()
+        self._clear_flow_layout(self._chips_layout)
         self._profile_buttons.clear()
 
         active = self.pm.get_active()
-        names = self.pm.get_profile_names()
-        # Show up to 5 profile chips cleanly
-        for name in names[:5]:
-            btn_cls = PrimaryPushButton if name == active else PushButton
-            btn = btn_cls(t_profile(name), self._body)
-            btn.setFixedHeight(28)
+        hotkeys_on = bool(self.config.get("hotkeys_enabled", True))
+        for name in self.pm.get_profile_names():
+            btn = _ProfilePillButton(t_profile(name), active=(name == active), parent=self._chips_widget)
+            if hotkeys_on:
+                prof = self.config.get_profile(name) or {}
+                hk_disp = format_hotkey_display(prof.get("hotkey", ""))
+                btn.setToolTip(hk_disp if hk_disp else "")
+            else:
+                btn.setToolTip("")
             btn.clicked.connect(lambda checked=False, n=name: self._on_profile_chip_clicked(n))
             self._chips_layout.addWidget(btn)
+            btn.show()
             self._profile_buttons[name] = btn
 
-        self._chips_layout.addStretch(1)
+    @classmethod
+    def _invalidate_layout_tree(cls, layout):
+        if layout is None:
+            return
+        for i in range(layout.count()):
+            item = layout.itemAt(i)
+            sub = item.layout() if hasattr(item, "layout") else None
+            if sub is not None:
+                cls._invalidate_layout_tree(sub)
+        layout.invalidate()
 
-    def _on_monitor_brightness(self, monitor_index, value):
-        self._dispatcher.schedule_brightness(value, monitor_index=monitor_index)
+    def _target_height(self):
+        """Compute exact height for fixed width, including wrapped pills and multi-line monitor names."""
+        self.ensurePolished()
+        w = self.width()
+        inner_w = max(1, w - _SHADOW_MARGIN * 2)
+        body_content_w = max(1, inner_w - 36)
+
+        chips_h = self._chips_layout.heightForWidth(body_content_w)
+        if chips_h <= 0:
+            chips_h = 28
+        self._chips_widget.setFixedHeight(max(28, chips_h))
+
+        self._invalidate_layout_tree(self._body_layout)
+        self._invalidate_layout_tree(self._footer.layout())
+        self._invalidate_layout_tree(self._card.layout())
+        self._invalidate_layout_tree(self.layout())
+
+        if self._body_layout is not None:
+            self._body_layout.activate()
+        if self._footer.layout() is not None:
+            self._footer.layout().activate()
+        if self._card.layout() is not None:
+            self._card.layout().activate()
+        if self.layout() is not None:
+            self.layout().activate()
+
+        body_h = self._body_layout.totalHeightForWidth(inner_w) if self._body_layout is not None else -1
+        footer_h = self._footer.layout().totalHeightForWidth(inner_w) if self._footer.layout() is not None else 48
+        footer_h = max(48, footer_h)
+
+        if body_h > 0:
+            h = body_h + 1 + footer_h + _SHADOW_MARGIN * 2
+        else:
+            h = self.sizeHint().height()
+        return max(h, self.minimumSizeHint().height())
+
+    def _stop_open_animation(self):
+        if self._open_ani is not None:
+            try:
+                self._open_ani.stop()
+                self._open_ani.deleteLater()
+            except RuntimeError:
+                pass
+            self._open_ani = None
+
+    def _compute_anchor_rect(self, tray_rect=None):
+        w = self.width()
+        h = self._target_height()
+        anchor = tray_rect.center() if (tray_rect and not tray_rect.isNull()) else QCursor.pos()
+        screen = QApplication.screenAt(anchor) or QApplication.primaryScreen()
+        avail = screen.availableGeometry()
+        x = avail.right() - w - 4
+        y = avail.bottom() - h - 4
+        return x, y, w, h
+
+    def _refit(self):
+        """Recalculate layout and snap popup size + bottom-right anchor cleanly."""
+        if not self.isVisible():
+            return
+        self._stop_open_animation()
+        self.setWindowOpacity(1.0)
+        x, y, w, h = self._compute_anchor_rect()
+        self.setGeometry(x, y, w, h)
+        self.update()
+
+    def _on_brightness_slider(self, value):
+        self._br_value.setText(f"{int(value)}%")
+        self._dispatcher.schedule_brightness(value)
 
     def _on_colour_slider(self, value):
         self._ct_value.setText(f"{int(value)}K")
+        if self.config.get("ambient_mode", False):
+            self.config.set("ambient_mode", False)
+            self._ct_ambient_hint.setVisible(False)
+            self._ambient_btn.set_active(False)
+            self._refit()
+            self.ambientStateChanged.emit(False)
         self._dispatcher.schedule_colour_temp(int(value))
 
     def _on_profile_chip_clicked(self, name):
         profile = self.config.get_profile(name)
         if profile:
-            b = profile.get("brightness", 70)
-            k = profile.get("colour_temp", 6500)
-            for row in self._monitor_rows.values():
-                row.set_brightness(b)
-            self._ct_slider.blockSignals(True)
-            self._ct_slider.setValue(int(k))
-            self._ct_value.setText(f"{int(k)}K")
-            self._ct_slider.blockSignals(False)
+            b = int(profile.get("brightness", 70))
+            k = int(profile.get("colour_temp", 6500))
+            set_slider_value_silently(self._br_slider, b)
+            self._br_value.setText(f"{b}%")
+            set_slider_value_silently(self._ct_slider, k)
+            self._ct_value.setText(f"{k}K")
+        for n, btn in self._profile_buttons.items():
+            btn.set_active(n == name)
+        self._lock_btn.set_active(True)
+        self._dim_btn.set_active(False)
+        self._ambient_btn.set_active(False)
+        self._ct_ambient_hint.setVisible(False)
+        self._update_tooltips()
         run_async(lambda: self.pm.switch(name, force=True))
+
+    def _on_ambient_clicked(self):
+        enable = not bool(self.config.get("ambient_mode", False))
+        self.config.set("ambient_mode", enable)
+        self._ambient_btn.set_active(enable)
+        self._ct_ambient_hint.setVisible(enable)
+        if enable:
+            self.config.set("profile_lock", False)
+            self._lock_btn.set_active(False)
+            self.lockStateChanged.emit(False)
+            if display.is_dimmed():
+                run_async(
+                    display.toggle_quick_dim,
+                    on_result=lambda _: self.dimStateChanged.emit(False),
+                )
+        self._update_tooltips()
+        self._refit()
+        self.ambientStateChanged.emit(enable)
 
     def _on_dim_clicked(self):
         def do_dim():
-            display.toggle_quick_dim()
-            return display.get_monitors_info()
+            dimmed = display.toggle_quick_dim()
+            info = display.get_monitor_info()
+            return dimmed, info
 
-        run_async(do_dim, on_result=lambda infos: self._apply_monitor_snapshot(infos))
+        def on_done(payload):
+            if payload is None:
+                return
+            dimmed, info = payload
+            self._dim_btn.set_active(dimmed)
+            self.apply_monitor_snapshot(info)
+            self.dimStateChanged.emit(dimmed)
+
+        run_async(do_dim, on_result=on_done)
 
     def _on_lock_clicked(self):
-        self.pm.toggle_lock()
-        self.refresh_state()
+        locked = self.pm.toggle_lock()
+        self._lock_btn.set_active(locked)
+        self._update_tooltips()
+        self.lockStateChanged.emit(locked)
+
+    def sync_toggles(self):
+        """Sync ambient, moon (dim), padlock (lock) states and dynamic tooltips."""
+        ambient_on = bool(self.config.get("ambient_mode", False))
+        locked = self.pm.is_locked()
+        dimmed = display.is_dimmed()
+        self._ambient_btn.set_active(ambient_on)
+        self._lock_btn.set_active(locked)
+        self._dim_btn.set_active(dimmed)
+        self._update_tooltips()
 
     def _on_settings_clicked(self):
         self.hide()
         self.settingsRequested.emit()
 
-    def _apply_monitor_snapshot(self, infos):
-        if infos is None:
-            return
-        self._cached_monitors = infos
-        same_keys = (
-            len(infos) == len(self._monitor_rows)
-            and all(
-                i.get("index") in self._monitor_rows
-                and self._monitor_rows[i.get("index")].name_label.text() == i.get("name", "")
-                for i in infos
-            )
-        )
-        if same_keys:
-            for info in infos:
-                row = self._monitor_rows.get(info.get("index"))
-                if row is not None:
-                    row.set_brightness(info.get("brightness"))
+    def apply_monitor_snapshot(self, info):
+        self._cached_monitor = info
+        if info is None:
+            self._monitor_names_label.setText(t("flyout.no_monitors"))
         else:
-            self._rebuild_monitor_rows(infos)
+            names = info.get("names") or [info.get("name", "Display")]
+            self._monitor_names_label.setText("\n".join(str(n) for n in names))
+            b = info.get("brightness")
+            if b is not None:
+                val = int(max(0, min(100, b)))
+                set_slider_value_silently(self._br_slider, val)
+                self._br_value.setText(f"{val}%")
+        self._refit()
 
     def refresh_state(self):
-        """Refresh UI labels, debug banner, lock state, and profile chips from config/state."""
+        """Refresh labels, sliders, ambient hint, toggles, tooltips, and profile pills."""
         self._debug_banner.setVisible(display.is_debug_mode())
         self._debug_banner.label.setText(t("debug.banner"))
-        self._no_monitors_label.setText(t("flyout.no_monitors"))
+        self._br_title.setText(t("displays.brightness"))
         self._ct_title.setText(t("tray.colour_temp"))
-        self._dim_btn.setToolTip(t("flyout.dim_tooltip"))
-        self._lock_btn.setToolTip(t("flyout.lock_tooltip"))
-        self._settings_btn.setToolTip(t("flyout.settings_tooltip"))
 
-        locked = self.pm.is_locked()
-        footer_text = t("flyout.title")
-        if locked:
-            footer_text += f"  [{t('general.locked')}]"
-        self._footer_title.setText(footer_text)
-        lock_icon = safe_icon("LOCK", FIF.PIN) if locked else safe_icon("UNLOCK", FIF.PIN)
-        self._lock_btn.setIcon(lock_icon)
+        ambient_on = bool(self.config.get("ambient_mode", False))
+        self._ct_ambient_hint.setText(t("general.ambient_override_hint"))
+        self._ct_ambient_hint.setVisible(ambient_on)
+
+        self.sync_toggles()
 
         kelvin = int(display.get_colour_temperature())
-        self._ct_slider.blockSignals(True)
-        self._ct_slider.setValue(kelvin)
+        set_slider_value_silently(self._ct_slider, kelvin)
         self._ct_value.setText(f"{kelvin}K")
-        self._ct_slider.blockSignals(False)
 
         self._rebuild_profile_chips()
-        self.adjustSize()
+        self._refit()
 
     def refresh_monitors_async(self):
-        """Fetch latest monitor list and brightness asynchronously."""
+        """Fetch latest monitor names and brightness asynchronously."""
         if self._refreshing:
             return
         self._refreshing = True
 
-        def on_done(infos):
+        def on_done(info):
             self._refreshing = False
-            self._apply_monitor_snapshot(infos)
+            self.apply_monitor_snapshot(info)
 
         def on_err(_):
             self._refreshing = False
 
-        run_async(display.get_monitors_info, on_result=on_done, on_error=on_err)
+        run_async(display.get_monitor_info, on_result=on_done, on_error=on_err)
 
     def toggle_popup(self, tray_rect=None):
-        """Toggle flyout visibility with 250ms debounce against tray click deactivate."""
+        """Show flyout sliding smoothly in from right-to-left with 250ms dismiss debounce."""
         if self.isVisible():
             self.hide()
             return
@@ -405,40 +755,58 @@ class TrayFlyout(QWidget):
             return
 
         self.refresh_state()
-        if self._cached_monitors and not self._monitor_rows:
-            self._rebuild_monitor_rows(self._cached_monitors)
-        elif not self._cached_monitors:
-            self._rebuild_monitor_rows(display.get_monitors_info() if display.is_debug_mode() else [])
+        if self._cached_monitor is not None:
+            self.apply_monitor_snapshot(self._cached_monitor)
+        elif display.is_debug_mode():
+            self.apply_monitor_snapshot(display.get_monitor_info())
         self.refresh_monitors_async()
 
-        self._position_near_tray(tray_rect)
+        self._stop_open_animation()
+        end_x, end_y, w, h = self._compute_anchor_rect(tray_rect)
+        start_pos = QPoint(end_x + _SLIDE_OFFSET_PX, end_y)
+        end_pos = QPoint(end_x, end_y)
+
+        self.setGeometry(start_pos.x(), start_pos.y(), w, h)
+        self.setWindowOpacity(0.0)
         self.show()
         self.raise_()
         self.activateWindow()
 
-    def _position_near_tray(self, tray_rect=None):
-        """Anchor popup above the taskbar near tray icon/cursor, clamped to screen bounds."""
-        self.adjustSize()
-        w = self.width()
-        h = self.height()
+        group = QParallelAnimationGroup(self)
+        pos_ani = QPropertyAnimation(self, b"pos", group)
+        pos_ani.setDuration(200)
+        pos_ani.setStartValue(start_pos)
+        pos_ani.setEndValue(end_pos)
+        pos_ani.setEasingCurve(QEasingCurve.OutCubic)
+        group.addAnimation(pos_ani)
 
-        anchor = tray_rect.center() if (tray_rect and not tray_rect.isNull()) else QCursor.pos()
-        screen = QApplication.screenAt(anchor) or QApplication.primaryScreen()
-        avail = screen.availableGeometry()
+        fade_ani = QPropertyAnimation(self, b"windowOpacity", group)
+        fade_ani.setDuration(180)
+        fade_ani.setStartValue(0.0)
+        fade_ani.setEndValue(1.0)
+        fade_ani.setEasingCurve(QEasingCurve.OutCubic)
+        group.addAnimation(fade_ani)
 
-        x = anchor.x() - w // 2
-        y = avail.bottom() - h - 4
+        def _on_done():
+            try:
+                self.move(end_pos)
+                self.setWindowOpacity(1.0)
+            except RuntimeError:
+                pass
+            if self._open_ani is group:
+                self._open_ani = None
 
-        # Clamp horizontally and vertically inside available geometry
-        x = max(avail.left() + 6, min(x, avail.right() - w - 6))
-        y = max(avail.top() + 6, min(y, avail.bottom() - h - 4))
-        self.move(QPoint(x, y))
+        group.finished.connect(_on_done)
+        self._open_ani = group
+        group.start()
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        for s in (self._br_slider, self._ct_slider):
+            if hasattr(s, "_adjustHandlePos"):
+                s._adjustHandlePos()
 
     def hideEvent(self, event):
+        self._stop_open_animation()
         self._last_hide_time = time.monotonic()
         super().hideEvent(event)
-
-    def changeEvent(self, event):
-        if event.type() == QEvent.Type.WindowDeactivate and self.isVisible():
-            QTimer.singleShot(0, self.hide)
-        super().changeEvent(event)

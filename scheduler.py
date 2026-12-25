@@ -1,5 +1,5 @@
 """
-DisplayPal — Time-Based Scheduler
+DisplayFlow — Time-Based Scheduler
 Switches profiles based on fixed times or sunrise/sunset.
 """
 
@@ -26,6 +26,11 @@ class ScheduleManager:
         self._sunrise_time = None
         self._sunset_time = None
         self._sun_switched_today = {"sunrise": False, "sunset": False}
+        self._is_ambient_paused = None
+
+    def set_ambient_pause_check(self, fn):
+        """Register a callable returning True while ambient colour shift should pause (e.g., game active)."""
+        self._is_ambient_paused = fn
 
     def start(self):
         """Load schedule rules and start the polling thread."""
@@ -60,21 +65,21 @@ class ScheduleManager:
                 except Exception:
                     pass
 
-    def _update_sun_times(self):
+    def _update_sun_times(self, force=False):
         """Calculate today's sunrise and sunset times."""
         if not HAS_ASTRAL:
             return
 
         sun_config = self.config.get("sun_schedule", {})
-        if not sun_config.get("enabled", False):
+        if not force and not sun_config.get("enabled", False) and not self.config.get("ambient_mode", False):
             return
 
         today = datetime.date.today()
         if self._last_sun_check_date == today:
             return
 
-        lat = sun_config.get("latitude", -35.26)
-        lon = sun_config.get("longitude", 138.89)
+        lat = sun_config.get("latitude", 39.90)
+        lon = sun_config.get("longitude", 116.40)
 
         try:
             loc = LocationInfo(latitude=lat, longitude=lon)
@@ -122,16 +127,22 @@ class ScheduleManager:
                     self._sunset_time.strftime("%H:%M"))
         return None, None
 
-    def _apply_ambient_mode(self):
+    def apply_ambient_now(self):
+        """Immediately apply ambient colour temperature if active and not paused/locked."""
+        self._apply_ambient_mode(force=True)
+
+    def _apply_ambient_mode(self, force=False):
         """Gradually shift colour temperature based on time of day relative to sun position."""
         if not self.config.get("ambient_mode", False):
             return
         if self.config.get("profile_lock", False):
             return
+        if self._is_ambient_paused and self._is_ambient_paused():
+            return
         if not HAS_ASTRAL:
             return
 
-        self._update_sun_times()
+        self._update_sun_times(force=True)
         if self._sunrise_time is None or self._sunset_time is None:
             return
 
@@ -169,9 +180,9 @@ class ScheduleManager:
 
         target_k = max(3500, min(6500, target_k))
 
-        # Only adjust if the difference is noticeable (>100K)
+        # Apply immediately when forced, or when the difference is noticeable (>100K)
         current_k = display.get_colour_temperature()
-        if abs(current_k - target_k) > 100:
+        if force or abs(current_k - target_k) > 100:
             display.set_colour_temperature(target_k)
 
     def get_ambient_temp(self):

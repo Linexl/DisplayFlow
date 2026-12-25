@@ -1,5 +1,5 @@
 """
-DisplayPal — Fluent Dialogs
+DisplayFlow — Fluent Dialogs
 First-run system check dialog and update available dialog.
 """
 
@@ -63,8 +63,8 @@ def _run_first_run_checks(config):
         checks.append((t("first_run.check_flux"), t("first_run.flux_ok"), True))
 
     sun_config = config.get("sun_schedule", {})
-    lat = sun_config.get("latitude", 0)
-    lon = sun_config.get("longitude", 0)
+    lat = sun_config.get("latitude", 39.90)
+    lon = sun_config.get("longitude", 116.40)
     if lat == 0 and lon == 0:
         checks.append((t("first_run.check_location"), t("first_run.location_not_set"), False))
     else:
@@ -81,21 +81,21 @@ class FirstRunDialog(MessageBoxBase):
         self.config = config
         self.widget.setMinimumWidth(460)
 
-        # Header with logo
+        # Header with custom DisplayFlow logo
         header = QHBoxLayout()
         header.setSpacing(12)
-        logo_path = Path(__file__).parent.parent / "assets" / "mousewheel_logo.png"
-        if logo_path.exists():
-            pm = QPixmap(str(logo_path))
-            if not pm.isNull():
-                logo_lbl = QLabel(self)
-                logo_lbl.setPixmap(pm.scaled(44, 44, Qt.KeepAspectRatio, Qt.SmoothTransformation))
-                header.addWidget(logo_lbl)
+        from tray import render_app_pixmap
+        logo_pm = render_app_pixmap(88)
+        logo_pm.setDevicePixelRatio(2.0)
+        logo_lbl = QLabel(self)
+        logo_lbl.setFixedSize(44, 44)
+        logo_lbl.setPixmap(logo_pm)
+        header.addWidget(logo_lbl)
 
         title_col = QVBoxLayout()
         title_col.setSpacing(2)
         title_col.addWidget(SubtitleLabel(t("first_run.welcome"), self))
-        sub = CaptionLabel(t("app.by"), self)
+        sub = CaptionLabel(f"{t('about.version', version=CURRENT_VERSION)} · Linexl", self)
         sub.setTextColor("#666666", "#B0B0B0")
         title_col.addWidget(sub)
         header.addLayout(title_col, 1)

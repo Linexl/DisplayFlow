@@ -1,14 +1,18 @@
 """
-DisplayPal — Main Entry Point
+DisplayFlow — Main Entry Point
 PySide6 + PySide6-Fluent-Widgets application orchestrating tray, flyout,
 settings window, hotkeys, scheduler, app detection, watchdog, and debug mode.
 """
 
 import argparse
 import atexit
+import ctypes
 import sys
 import threading
 from pathlib import Path
+
+if sys.platform == "win32":
+    import winreg
 
 # Ensure project directory is on path (for PyInstaller and direct running)
 sys.path.insert(0, str(Path(__file__).parent))
@@ -24,8 +28,7 @@ from config import Config
 from hotkeys import HotkeyManager
 from profiles import ProfileManager
 from scheduler import ScheduleManager
-from stats import StatsTracker
-from tray import TrayApp
+from tray import TrayApp, get_app_icon_path, render_app_icon
 from ui.dialogs import FirstRunDialog, UpdateDialog
 from ui.settings_window import SettingsWindow, apply_global_theme
 from ui.tray_flyout import TrayFlyout
@@ -50,7 +53,7 @@ def _run_watchdog(pm, stop_event):
 
 
 def _parse_args(argv):
-    parser = argparse.ArgumentParser(description="DisplayPal")
+    parser = argparse.ArgumentParser(description="DisplayFlow")
     parser.add_argument(
         "--debug",
         "--dry-run",
@@ -62,29 +65,54 @@ def _parse_args(argv):
     return args, [argv[0]] + qt_args
 
 
+APP_USER_MODEL_ID = "Linexl.DisplayFlow"
+
+
+def _configure_windows_app_identity():
+    """Register process AppUserModelID and toast icon so Windows shows DisplayFlow instead of Python."""
+    if sys.platform != "win32":
+        return
+    try:
+        ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID(APP_USER_MODEL_ID)
+    except Exception:
+        pass
+    try:
+        icon_path = get_app_icon_path()
+        reg_path = rf"Software\Classes\AppUserModelId\{APP_USER_MODEL_ID}"
+        with winreg.CreateKey(winreg.HKEY_CURRENT_USER, reg_path) as key:
+            winreg.SetValueEx(key, "DisplayName", 0, winreg.REG_SZ, "DisplayFlow")
+            if icon_path.exists():
+                winreg.SetValueEx(key, "IconUri", 0, winreg.REG_SZ, str(icon_path))
+    except OSError:
+        pass
+
+
 def main():
     args, qt_argv = _parse_args(sys.argv)
 
-    # 1. Load config & language
+    # 1. Load config & language ("auto" resolves to OS system language on startup)
     config = Config()
-    i18n.load_language(config.get("language", "en"))
+    i18n.load_language(config.get("language", "auto"))
 
-    # 2. Enable debug mode BEFORE any hardware calls if requested by CLI or config
-    debug_enabled = bool(args.debug or config.get("debug_mode", False))
-    display.set_debug_mode(debug_enabled)
+    # 2. Enable debug mode ONLY when launched with --debug / --dry-run CLI flag
+    display.set_debug_mode(bool(args.debug))
 
-    # 3. Create Qt application (never auto-quit when settings window hides)
+    # 3. Detach Windows taskbar & toast identity from python.exe, then create Qt app
+    _configure_windows_app_identity()
     app = QApplication(qt_argv)
     app.setQuitOnLastWindowClosed(False)
-    app.setApplicationName("DisplayPal")
+    app.setApplicationName("DisplayFlow")
+    app.setApplicationDisplayName("DisplayFlow")
+    app.setWindowIcon(render_app_icon())
+    # Disable Windows tooltip fade animation so tooltips render crisply with no blank flash
+    QApplication.setEffectEnabled(Qt.UI_AnimateTooltip, False)
+    QApplication.setEffectEnabled(Qt.UI_FadeTooltip, False)
 
     # Apply saved Fluent theme (auto / light / dark)
     apply_global_theme(config.get("theme", "auto"))
 
     # 4. Core managers
     pm = ProfileManager(config)
-    stats = StatsTracker(config)
-    stats.start()
 
     hk = HotkeyManager(pm, config)
     sm = ScheduleManager(pm, config)
@@ -114,7 +142,6 @@ def main():
 
         watchdog_stop.set()
         appdet.stop()
-        stats.stop()
         hk.stop()
         sm.stop()
         display.reset_colour_temperature()
@@ -126,11 +153,14 @@ def main():
     def build_settings_window(pos=None, page_key=None, lang_toast=None):
         old_win = settings_holder["win"]
         new_win = SettingsWindow(
-            config, pm, hk=hk, sm=sm, stats=stats, app_detector=appdet
+            config, pm, hk=hk, sm=sm, app_detector=appdet
         )
         new_win._on_profiles_changed = tray.refresh_profiles
-        new_win._on_debug_changed = lambda _enabled: tray.refresh_debug_state()
         new_win._on_language_changed = on_language_changed
+        new_win._on_ambient_toggled = lambda en: (
+            tray.ambient_changed_signal.emit(en),
+            tray.lock_changed_signal.emit(False) if en else None,
+        )
         settings_holder["win"] = new_win
 
         if old_win is not None:
@@ -162,10 +192,48 @@ def main():
     # 6. Wire thread-safe callbacks from background engines
     def on_switch(profile_name):
         tray.update_tooltip(profile_name)
-        stats.on_profile_switch(profile_name)
 
     pm.on_switch = on_switch
     pm.on_lock_change = lambda locked: tray.lock_changed_signal.emit(locked)
+    pm.on_dim_change = lambda dimmed: tray.dim_changed_signal.emit(dimmed)
+    pm.on_ambient_change = lambda amb: tray.ambient_changed_signal.emit(amb)
+    hk.on_dim_toggle = lambda dimmed: tray.dim_changed_signal.emit(dimmed)
+    sm.set_ambient_pause_check(appdet.is_high_priority_active)
+    appdet.on_high_priority_exit = lambda: sm.apply_ambient_now()
+
+    # Sync tray/flyout changes back into SettingsWindow
+    flyout.dimStateChanged.connect(lambda d: tray.dim_changed_signal.emit(d))
+    flyout.lockStateChanged.connect(lambda l: tray.lock_changed_signal.emit(l))
+    flyout.ambientStateChanged.connect(lambda amb: tray.ambient_changed_signal.emit(amb))
+
+    def on_ambient_changed_ui(en):
+        win = settings_holder["win"]
+        if win is not None:
+            win.sync_ambient_switch(en)
+        if en:
+            run_async(
+                sm.apply_ambient_now,
+                on_result=lambda _: settings_holder["win"].refresh_displays_if_visible()
+                if settings_holder["win"] is not None
+                else None,
+            )
+
+    tray.ambient_changed_signal.connect(on_ambient_changed_ui)
+    tray.lock_changed_signal.connect(
+        lambda _: settings_holder["win"].refresh_displays_if_visible()
+        if settings_holder["win"] is not None
+        else None
+    )
+    tray.dim_changed_signal.connect(
+        lambda _: settings_holder["win"].refresh_displays_if_visible()
+        if settings_holder["win"] is not None
+        else None
+    )
+    tray.profile_switched_signal.connect(
+        lambda _: settings_holder["win"].refresh_displays_if_visible()
+        if settings_holder["win"] is not None
+        else None
+    )
 
     def on_update_found(version, url):
         if version and url:
@@ -220,7 +288,6 @@ def main():
     # Final cleanup
     watchdog_stop.set()
     appdet.stop()
-    stats.stop()
     hk.stop()
     sm.stop()
     display.reset_colour_temperature()
