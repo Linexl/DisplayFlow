@@ -305,6 +305,7 @@ class AppDetector:
         self._active_app_exe = None   # exe path of the app we switched for
         self._active_app_pid = None   # PID to monitor for exit
         self._active_priority = 0     # 3=custom rule, 2=game, 1=productivity, 0=none
+        self._game_dll_cache = {}     # (pid, exe_lower) -> (is_game: bool, timestamp: float)
         self.on_high_priority_exit = None  # callback() to resume ambient mode after game/custom exit
         self.on_apply_failed = None        # callback() to schedule brightness retry on failure
 
@@ -417,11 +418,24 @@ class AppDetector:
         if is_known_game(exe_path):
             return True
 
-        # Layer 2: Fullscreen + borderless + rendering DLLs
+        # Layer 2: Fullscreen + borderless + rendering DLLs (cached to avoid repeating memory_maps)
         is_fs, pid = is_foreground_fullscreen()
         if is_fs and pid:
-            if process_uses_game_rendering(pid):
-                return True
+            cache_key = (pid, exe_path.lower())
+            now = time.monotonic()
+            cached = self._game_dll_cache.get(cache_key)
+            if cached is not None:
+                is_game, ts = cached
+                if is_game or (now - ts) < 30.0:
+                    return is_game
+            result = process_uses_game_rendering(pid)
+            if len(self._game_dll_cache) > 64:
+                cutoff = now - 30.0
+                self._game_dll_cache = {
+                    k: v for k, v in self._game_dll_cache.items() if v[0] or v[1] >= cutoff
+                }
+            self._game_dll_cache[cache_key] = (result, now)
+            return result
 
         return False
 

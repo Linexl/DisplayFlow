@@ -146,10 +146,14 @@ def main():
 
     settings_holder = {"win": None}
 
-    def show_settings():
+    def ensure_settings_window():
         win = settings_holder["win"]
-        if win is not None:
-            win.show_window()
+        if win is None:
+            win = build_settings_window()
+        return win
+
+    def show_settings():
+        ensure_settings_window().show_window()
 
     def quit_app():
         # Hide UI immediately so closing never flashes a window
@@ -222,8 +226,7 @@ def main():
         toast = i18n.t("general.language_applied", name=lang_name)
         build_settings_window(pos=pos, page_key="general", lang_toast=toast)
 
-    # Create initial settings window (kept hidden until requested)
-    build_settings_window()
+    # SettingsWindow is lazy-loaded on first open / --show / update prompt to keep startup fast & light
 
     # 6. Wire thread-safe callbacks from background engines
     def on_switch(profile_name):
@@ -289,18 +292,17 @@ def main():
                 i18n.t("update.tray_title"),
                 i18n.t("update.tray_message", version=version),
             )
-            win = settings_holder["win"]
-            if win is not None:
-                if not win.isVisible():
-                    win.show_window()
-                dlg = UpdateDialog(
-                    version,
-                    url,
-                    installer_url=installer_url or None,
-                    on_quit_for_update=quit_app,
-                    parent=win,
-                )
-                dlg.exec()
+            win = ensure_settings_window()
+            if not win.isVisible():
+                win.show_window()
+            dlg = UpdateDialog(
+                version,
+                url,
+                installer_url=installer_url or None,
+                on_quit_for_update=quit_app,
+                parent=win,
+            )
+            dlg.exec()
 
     tray.update_available_signal.connect(on_update_found)
 
@@ -330,7 +332,7 @@ def main():
     # 9. First-run check dialog (delayed slightly so tray is visible first)
     if not config.get("first_run_complete", False):
         def show_first_run():
-            dlg = FirstRunDialog(config, settings_holder["win"])
+            dlg = FirstRunDialog(config, ensure_settings_window())
             dlg.exec()
 
         QTimer.singleShot(500, show_first_run)

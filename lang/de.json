@@ -181,7 +181,7 @@
     "language_auto": "System folgen",
     "language_applied": "Sprache auf {name} umgestellt",
     "donate": "Kaffee spendieren",
-    "version": "DisplayFlow v2.0.5 — Linexl",
+    "version": "DisplayFlow v2.0.6 — Linexl",
     "version_hint": "v{version} — weitere Infos im Tab „Über“"
   },
   "debug": {

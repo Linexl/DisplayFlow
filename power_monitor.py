@@ -70,15 +70,16 @@ class _MONITORINFO(ctypes.Structure):
 
 
 _IGNORED_SHELL_CLASSES = {"Progman", "WorkerW", "Shell_TrayWnd", "Shell_SecondaryTrayWnd"}
+_WIN_USER32 = ctypes.WinDLL("user32", use_last_error=True) if sys.platform == "win32" else None
 
 
 def is_foreground_fullscreen_window():
     """Return True if the foreground window covers the entire monitor without a caption bar.
     Uses pure HWND calls (no OpenProcess), safe with anti-cheat protected games."""
-    if sys.platform != "win32":
+    if _WIN_USER32 is None:
         return False
     try:
-        user32 = ctypes.WinDLL("user32", use_last_error=True)
+        user32 = _WIN_USER32
         hwnd = user32.GetForegroundWindow()
         if not hwnd:
             return False
@@ -125,9 +126,8 @@ class PowerEventMonitor(QWidget):
         super().__init__(parent)
         self._reg_handle = None
         self._last_display_state = None
-        self._user32 = None
-        if sys.platform == "win32":
-            self._user32 = ctypes.WinDLL("user32", use_last_error=True)
+        self._user32 = _WIN_USER32
+        if self._user32 is not None:
             self._user32.RegisterPowerSettingNotification.argtypes = [
                 wt.HANDLE,
                 ctypes.POINTER(_GUID),

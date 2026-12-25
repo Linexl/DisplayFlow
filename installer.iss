@@ -4,7 +4,7 @@
 
 #define MyAppName "DisplayFlow"
 #ifndef MyAppVersion
-  #define MyAppVersion "2.0.5"
+  #define MyAppVersion "2.0.6"
 #endif
 #define MyAppPublisher "Linexl"
 #define MyAppURL "https://github.com/Linexl/DisplayFlow"
@@ -28,7 +28,8 @@ OutputDir=installer_output
 #endif
 OutputBaseFilename={#MyOutputBaseFilename}
 SetupIconFile=assets\icon.ico
-Compression=lzma2
+Compression=lzma2/ultra64
+LZMAUseSeparateProcess=yes
 SolidCompression=yes
 WizardStyle=modern
 PrivilegesRequired=admin

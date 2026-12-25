@@ -91,18 +91,15 @@ jobs:
       - name: Build executable with PyInstaller
         shell: pwsh
         run: |
-          pyinstaller --noconfirm --clean --windowed `
-            --name "DisplayFlow" `
-            --icon "assets/icon.ico" `
-            --add-data "assets;assets" `
-            --add-data "lang;lang" `
-            --collect-all qfluentwidgets `
-            --collect-submodules screen_brightness_control `
-            --hidden-import vdf `
-            --hidden-import astral `
-            --hidden-import astral.sun `
-            --hidden-import PySide6.QtSvg `
-            main.py
+          pyinstaller --noconfirm --clean DisplayFlow.spec
+          $distSize = (Get-ChildItem -Path "dist\DisplayFlow" -Recurse -File | Measure-Object -Property Length -Sum).Sum / 1MB
+          Write-Host ("dist\DisplayFlow size: {0:N2} MB" -f $distSize)
+
+      - name: Smoke-test frozen exe and measure idle memory
+        id: runtime
+        shell: pwsh
+        run: |
+          python .github/scripts/update_readme_metrics.py --measure-exe "dist\DisplayFlow\DisplayFlow.exe" --wait 5 --github-output "$env:GITHUB_OUTPUT"
 
       - name: Package portable archive
         shell: pwsh
@@ -110,9 +107,13 @@ jobs:
           APP_TAG: ${{ steps.meta.outputs.tag }}
         run: |
           New-Item -ItemType Directory -Force -Path "release_assets" | Out-Null
-          Compress-Archive -Path "dist\DisplayFlow\*" -DestinationPath "release_assets\DisplayFlow_$($env:APP_TAG)_Portable.zip" -Force
+          $zipPath = "release_assets\DisplayFlow_$($env:APP_TAG)_Portable.zip"
+          Compress-Archive -Path "dist\DisplayFlow\*" -DestinationPath $zipPath -Force
+          $zipSize = (Get-Item $zipPath).Length / 1MB
+          Write-Host ("Portable zip size: {0:N2} MB" -f $zipSize)
 
       - name: Build Windows installer with Inno Setup
+        id: installer
         shell: pwsh
         env:
           APP_VERSION: ${{ steps.meta.outputs.version }}
@@ -164,6 +165,10 @@ jobs:
             exit $LASTEXITCODE
           }
           Copy-Item -Path "installer_output\$setupBase.exe" -Destination "release_assets\$setupBase.exe" -Force
+          $exeSize = (Get-Item "release_assets\$setupBase.exe").Length / 1MB
+          $exeSizeStr = "{0:F1}" -f $exeSize
+          Write-Host ("Setup exe size: {0} MB" -f $exeSizeStr)
+          "setup_mb=$exeSizeStr" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
 
       - name: Generate bilingual release notes
         shell: pwsh
@@ -190,3 +195,28 @@ jobs:
           files: |
             release_assets/DisplayFlow_${{ steps.meta.outputs.tag }}_Setup.exe
             release_assets/DisplayFlow_${{ steps.meta.outputs.tag }}_Portable.zip
+
+      - name: Update README size and memory metrics
+        continue-on-error: true
+        shell: pwsh
+        env:
+          SETUP_MB: ${{ steps.installer.outputs.setup_mb }}
+          MEM_MB: ${{ steps.runtime.outputs.mem_mb }}
+        run: |
+          if ([string]::IsNullOrWhiteSpace($env:SETUP_MB) -or [string]::IsNullOrWhiteSpace($env:MEM_MB)) {
+            Write-Host "Missing metrics; skipping README update."
+            exit 0
+          }
+          git fetch origin main
+          git checkout -B main origin/main
+          python .github/scripts/update_readme_metrics.py --update-readme README.md --setup-mb "$env:SETUP_MB" --mem-mb "$env:MEM_MB"
+          $diff = git status --porcelain README.md
+          if ([string]::IsNullOrWhiteSpace($diff)) {
+            Write-Host "README metrics unchanged."
+            exit 0
+          }
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add README.md
+          git commit -m "docs: update installer size and memory metrics in README [skip ci]"
+          git push origin main

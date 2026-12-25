@@ -1,6 +1,6 @@
 """
 DisplayFlow — Hardware Control
-DDC/CI brightness via monitorcontrol + colour temperature via gamma ramp.
+DDC/CI brightness via screen_brightness_control + colour temperature via gamma ramp.
 """
 
 import ctypes
@@ -68,6 +68,7 @@ class GAMMA_RAMP(ctypes.Structure):
 
 _gdi32 = ctypes.windll.gdi32
 _user32 = ctypes.windll.user32
+_user32_last_err = ctypes.WinDLL("user32", use_last_error=True)
 
 # Track current state for gradual transitions
 _current_kelvin = 6500
@@ -247,7 +248,7 @@ def _sanitize_monitor_name(name):
 def _get_windows_display_names():
     """Read real friendly monitor names from Windows DisplayConfig (same source as Display Settings)."""
     try:
-        user32 = ctypes.WinDLL("user32", use_last_error=True)
+        user32 = _user32_last_err
         for _ in range(2):
             num_paths = ctypes.c_uint32()
             num_modes = ctypes.c_uint32()
@@ -482,23 +483,28 @@ def apply_profile(brightness, colour_temp, transition_ms=0, apply_colour=True):
             c_ok = True
         return b_ok and c_ok
 
-    # Gradual transition
+    # Gradual transition (skip duplicate consecutive brightness writes on I2C bus)
     steps = max(5, transition_ms // 100)
     interval = transition_ms / 1000.0 / steps
 
     start_brightness = get_brightness() or brightness
     start_kelvin = get_colour_temperature()
+    prev_b = None
+    last_b_ok = True
+    last_c_ok = True
 
     for i in range(1, steps + 1):
         t = i / steps
         b = int(start_brightness + (brightness - start_brightness) * t)
-        set_brightness(b)
+        if b != prev_b:
+            last_b_ok = bool(set_brightness(b))
+            prev_b = b
         if apply_colour:
             k = int(start_kelvin + (colour_temp - start_kelvin) * t)
-            set_colour_temperature(k)
+            last_c_ok = bool(set_colour_temperature(k))
         time.sleep(interval)
 
-    return True
+    return last_b_ok and last_c_ok
 
 
 def check_ddc_available():
