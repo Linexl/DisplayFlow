@@ -215,7 +215,7 @@
     "upstream_title": "Upstream Notice",
     "upstream_notice": "Based on the MIT-licensed open-source project MorlachAU/DisplayPal, redesigned and customized.",
     "logging_title": "Activity Logging",
-    "logging_desc": "Record brightness and colour temperature changes over a rolling 24-hour window and show the Activity Log tab at the bottom of the sidebar."
+    "logging_desc": "Record brightness and colour changes from the last 24h; cleared when disabled."
   },
   "update": {
     "tray_title": "DisplayFlow Update",

@@ -215,7 +215,7 @@
     "upstream_title": "元プロジェクトについて",
     "upstream_notice": "MIT ライセンスのオープンソースプロジェクト MorlachAU/DisplayPal をベースに再設計・改修しています。",
     "logging_title": "アクティビティログ",
-    "logging_desc": "直近 24 時間の明るさ・色温度の変更を記録し、サイドバー最下部にログタブを表示します。"
+    "logging_desc": "直近 24 時間の明るさ・色温度の変化を記録し、オフ時に自動削除します。"
   },
   "update": {
     "tray_title": "DisplayFlow 更新",

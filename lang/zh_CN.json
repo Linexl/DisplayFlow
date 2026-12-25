@@ -215,7 +215,7 @@
     "upstream_title": "原项目声明",
     "upstream_notice": "本项目基于 MIT 协议的开源项目 MorlachAU/DisplayPal 进行二次开发与界面重构。",
     "logging_title": "记录活动日志",
-    "logging_desc": "开启后记录 24 小时内的亮度与色温变化（时间、来源、规则与结果），并在左侧栏最下方显示“活动日志”。"
+    "logging_desc": "记录 24 小时内的亮度与色温变化，关闭时自动清除。"
   },
   "update": {
     "tray_title": "DisplayFlow 更新",

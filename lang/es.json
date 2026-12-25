@@ -215,7 +215,7 @@
     "upstream_title": "Aviso del proyecto original",
     "upstream_notice": "Basado en el proyecto de código abierto bajo licencia MIT MorlachAU/DisplayPal, rediseñado y personalizado.",
     "logging_title": "Registro de actividad",
-    "logging_desc": "Registra los cambios de brillo y temperatura de color de las últimas 24 horas y muestra la pestaña Registro al final de la barra lateral."
+    "logging_desc": "Registra cambios de brillo y color de las últimas 24 h; se borra al desactivar."
   },
   "update": {
     "tray_title": "Actualización de DisplayFlow",

@@ -215,7 +215,7 @@
     "upstream_title": "Hinweis zum Originalprojekt",
     "upstream_notice": "Basiert auf dem MIT-lizenzierten Open-Source-Projekt MorlachAU/DisplayPal, neu gestaltet und erweitert.",
     "logging_title": "Aktivitätsprotokoll",
-    "logging_desc": "Zeichnet Helligkeits- und Farbtemperaturänderungen der letzten 24 Stunden auf und zeigt das Protokoll unten in der Seitenleiste."
+    "logging_desc": "Zeichnet Helligkeits- und Farbänderungen der letzten 24 Std. auf; wird beim Deaktivieren gelöscht."
   },
   "update": {
     "tray_title": "DisplayFlow Update",

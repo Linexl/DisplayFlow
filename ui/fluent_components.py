@@ -88,6 +88,20 @@ KEYBOARD_ICON = InlineSvgFluentIcon(
     '</svg>'
 )
 
+CHEVRON_DOWN_ICON = InlineSvgFluentIcon(
+    '<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none">'
+    '<polyline points="6 9 12 15 18 9" stroke="{color}" stroke-width="1.65" '
+    'stroke-linecap="round" stroke-linejoin="round"/>'
+    '</svg>'
+)
+
+CHEVRON_UP_ICON = InlineSvgFluentIcon(
+    '<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none">'
+    '<polyline points="6 15 12 9 18 15" stroke="{color}" stroke-width="1.65" '
+    'stroke-linecap="round" stroke-linejoin="round"/>'
+    '</svg>'
+)
+
 
 class SpinningPushButton(PushButton):
     """PushButton whose icon smoothly rotates in full 360-degree cycles while refreshing."""
@@ -384,7 +398,7 @@ class ExpandableRowCard(CardWidget):
         h_layout.addLayout(text_col, 1)
 
         self._chevron = TransparentToolButton(
-            FIF.UP if expanded else FIF.DOWN,
+            CHEVRON_UP_ICON if expanded else CHEVRON_DOWN_ICON,
             self._header,
         )
         self._chevron.setFixedSize(28, 28)
@@ -413,7 +427,7 @@ class ExpandableRowCard(CardWidget):
         self._expanded = bool(expanded)
         self._divider.setVisible(self._expanded)
         self.body_widget.setVisible(self._expanded)
-        self._chevron.setIcon(FIF.UP if self._expanded else FIF.DOWN)
+        self._chevron.setIcon(CHEVRON_UP_ICON if self._expanded else CHEVRON_DOWN_ICON)
 
 
 class DebugBanner(QFrame):

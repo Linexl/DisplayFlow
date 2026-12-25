@@ -215,7 +215,7 @@
     "upstream_title": "Mention du projet d'origine",
     "upstream_notice": "Basé sur le projet open-source sous licence MIT MorlachAU/DisplayPal, repensé et personnalisé.",
     "logging_title": "Journal d'activité",
-    "logging_desc": "Enregistre les changements de luminosité et de couleur sur 24 heures glissantes et affiche l'onglet Journal en bas de la barre latérale."
+    "logging_desc": "Enregistre les changements de luminosité et couleur sur 24 h ; effacé à la désactivation."
   },
   "update": {
     "tray_title": "Mise à jour DisplayFlow",
