@@ -377,7 +377,7 @@ class TrayFlyout(QWidget):
         super().__init__(parent)
         self.pm = profile_manager
         self.config = config
-        self._dispatcher = dispatcher or HardwareDispatcher(debounce_ms=40, parent=self)
+        self._dispatcher = dispatcher or HardwareDispatcher(debounce_ms=40, source="flyout", parent=self)
         self._last_hide_time = 0.0
         self._profile_buttons = {}
         self._cached_monitor = None
@@ -834,7 +834,7 @@ class TrayFlyout(QWidget):
                 else (display.QUICK_DIM_LEVEL if dimmed else None)
             )
             activity_log.log_event(
-                source="quick_dim",
+                source="flyout",
                 rule="dim:on" if dimmed else "dim:off",
                 brightness=res_b,
                 status="success",

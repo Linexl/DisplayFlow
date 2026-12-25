@@ -7,15 +7,21 @@ for seamless overwrite installation.
 
 import ctypes
 import json
+import re
 import sys
 import tempfile
 import threading
+import urllib.error
 import urllib.request
 from pathlib import Path
+from urllib.parse import unquote
 
-CURRENT_VERSION = "2.0.10"
+CURRENT_VERSION = "2.0.11"
 GITHUB_REPO = "Linexl/DisplayFlow"
 RELEASES_URL = f"https://api.github.com/repos/{GITHUB_REPO}/releases/latest"
+LATEST_WEB_URL = f"https://github.com/{GITHUB_REPO}/releases/latest"
+DOWNLOAD_URL_TMPL = f"https://github.com/{GITHUB_REPO}/releases/download/{{tag}}/DisplayFlow_{{tag}}_Setup.exe"
+EXPANDED_ASSETS_URL_TMPL = f"https://github.com/{GITHUB_REPO}/releases/expanded_assets/{{tag}}"
 RELEASES_PAGE_URL = f"https://github.com/{GITHUB_REPO}/releases"
 
 
@@ -68,32 +74,118 @@ def format_size(num_bytes):
     return f"{n / (1024 * 1024):.1f} MB"
 
 
-def check_for_update(callback):
+def _resolve_installer_url_web(tag):
+    """Resolve the Windows setup executable URL via GitHub web endpoints (no API rate limit)."""
+    direct_url = DOWNLOAD_URL_TMPL.format(tag=tag)
+    try:
+        head_req = urllib.request.Request(
+            direct_url,
+            method="HEAD",
+            headers={"User-Agent": "DisplayFlow-UpdateCheck"},
+        )
+        with urllib.request.urlopen(head_req, timeout=8) as resp:
+            if getattr(resp, "status", 200) == 200:
+                return direct_url
+    except Exception:
+        pass
+
+    try:
+        assets_req = urllib.request.Request(
+            EXPANDED_ASSETS_URL_TMPL.format(tag=tag),
+            headers={"User-Agent": "DisplayFlow-UpdateCheck"},
+        )
+        with urllib.request.urlopen(assets_req, timeout=8) as resp:
+            html = resp.read().decode("utf-8", errors="ignore")
+        matches = re.findall(r'href="(/[^"]+/releases/download/[^"]+\.exe)"', html, flags=re.IGNORECASE)
+        fallback = None
+        for rel_path in matches:
+            fname = rel_path.rsplit("/", 1)[-1].lower()
+            full_url = f"https://github.com{rel_path}"
+            if fname.startswith("displayflow") and "setup" in fname:
+                return full_url
+            if fallback is None:
+                fallback = full_url
+        return fallback
+    except Exception:
+        return None
+
+
+def _fetch_latest_via_web():
+    """Fetch latest release tag via github.com/releases/latest 302 redirect (no 60 req/hr limit)."""
+    try:
+        req = urllib.request.Request(
+            LATEST_WEB_URL,
+            method="HEAD",
+            headers={"User-Agent": "DisplayFlow-UpdateCheck"},
+        )
+        with urllib.request.urlopen(req, timeout=10) as response:
+            final_url = response.geturl()
+    except urllib.error.HTTPError as exc:
+        if exc.code != 405:
+            raise
+        req = urllib.request.Request(
+            LATEST_WEB_URL,
+            headers={"User-Agent": "DisplayFlow-UpdateCheck"},
+        )
+        with urllib.request.urlopen(req, timeout=10) as response:
+            final_url = response.geturl()
+
+    if "/releases/tag/" not in final_url:
+        return "", RELEASES_PAGE_URL, None
+    latest_tag = unquote(
+        final_url.rsplit("/releases/tag/", 1)[1].split("?")[0].split("#")[0].strip("/")
+    )
+    release_url = f"https://github.com/{GITHUB_REPO}/releases/tag/{latest_tag}"
+    installer_url = None
+    if latest_tag and _parse_version(latest_tag) > _parse_version(CURRENT_VERSION):
+        installer_url = _resolve_installer_url_web(latest_tag)
+    return latest_tag, release_url, installer_url
+
+
+def _fetch_latest_via_api():
+    """Fallback release lookup via GitHub REST API."""
+    req = urllib.request.Request(
+        RELEASES_URL,
+        headers={"User-Agent": "DisplayFlow-UpdateCheck"},
+    )
+    with urllib.request.urlopen(req, timeout=10) as response:
+        data = json.loads(response.read().decode("utf-8"))
+    latest_tag = data.get("tag_name", "")
+    release_url = data.get("html_url", RELEASES_PAGE_URL)
+    installer_url = _find_installer_url(data.get("assets", []))
+    return latest_tag, release_url, installer_url
+
+
+def check_for_update(callback, on_error=None):
     """Check GitHub for a newer release in a background thread.
+    Prefers the web redirect endpoint to bypass the unauthenticated 60 req/hr API limit.
     Calls callback(version, release_url, installer_url) if an update is available,
-    or callback(None, None, None) otherwise."""
+    callback(None, None, None) if already up to date, or on_error(msg) on failure."""
 
     def do_check():
-        try:
-            req = urllib.request.Request(
-                RELEASES_URL,
-                headers={"User-Agent": "DisplayFlow-UpdateCheck"},
-            )
-            with urllib.request.urlopen(req, timeout=10) as response:
-                data = json.loads(response.read().decode("utf-8"))
+        last_err = None
+        result = None
+        for fetcher in (_fetch_latest_via_web, _fetch_latest_via_api):
+            try:
+                result = fetcher()
+                break
+            except Exception as exc:
+                last_err = exc
 
-            latest_tag = data.get("tag_name", "")
-            latest_version = _parse_version(latest_tag)
-            current_version = _parse_version(CURRENT_VERSION)
-
-            if latest_version > current_version:
-                release_url = data.get("html_url", RELEASES_PAGE_URL)
-                installer_url = _find_installer_url(data.get("assets", []))
-                _invoke_check_callback(callback, latest_tag, release_url, installer_url)
+        if result is None:
+            if on_error is not None:
+                on_error(str(last_err or "network_error"))
             else:
                 _invoke_check_callback(callback, None, None, None)
-        except Exception:
-            # Network error, private repo 404, etc. — fail silently
+            return
+
+        latest_tag, release_url, installer_url = result
+        latest_version = _parse_version(latest_tag) if latest_tag else (0,)
+        current_version = _parse_version(CURRENT_VERSION)
+
+        if latest_tag and latest_version > current_version:
+            _invoke_check_callback(callback, latest_tag, release_url, installer_url)
+        else:
             _invoke_check_callback(callback, None, None, None)
 
     threading.Thread(target=do_check, daemon=True).start()

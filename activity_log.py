@@ -29,6 +29,8 @@ class ActivityLogger:
         self._write_count = 0
         self._slider_timers = {}
         self._slider_pending = {}
+        self._edit_timer = None
+        self._edit_pending = None
 
     def is_enabled(self):
         return bool(self.config.get("logging_enabled", False))
@@ -114,6 +116,49 @@ class ActivityLogger:
             detail="" if ok else "ddc_write_failed",
         )
 
+    def log_profile_edit(
+        self,
+        profile_name,
+        brightness=None,
+        colour_temp=None,
+        ok=True,
+        detail="",
+    ):
+        if not self.is_enabled():
+            return
+        with self._lock:
+            if self._edit_timer is not None:
+                self._edit_timer.cancel()
+            self._edit_pending = (
+                str(profile_name or ""),
+                int(brightness) if brightness is not None else None,
+                int(colour_temp) if colour_temp is not None else None,
+                bool(ok),
+                str(detail or ""),
+            )
+            timer = threading.Timer(SLIDER_DEBOUNCE_S, self._flush_profile_edit)
+            timer.daemon = True
+            self._edit_timer = timer
+            timer.start()
+
+    def _flush_profile_edit(self):
+        with self._lock:
+            pending = self._edit_pending
+            self._edit_pending = None
+            self._edit_timer = None
+        if pending is None:
+            return
+        profile_name, brightness, colour_temp, ok, detail = pending
+        self.log(
+            source="profile_edit",
+            rule=f"profile:{profile_name}",
+            profile=profile_name,
+            brightness=brightness,
+            colour_temp=colour_temp,
+            status="success" if ok else "failed",
+            detail=detail,
+        )
+
     def _read_pruned_unlocked(self, now_ts, max_age_seconds=RETENTION_SECONDS):
         if not self._path.exists():
             return [], False
@@ -180,6 +225,10 @@ class ActivityLogger:
                 timer.cancel()
             self._slider_timers.clear()
             self._slider_pending.clear()
+            if self._edit_timer is not None:
+                self._edit_timer.cancel()
+                self._edit_timer = None
+            self._edit_pending = None
             try:
                 if self._path.exists():
                     self._path.unlink()
@@ -201,6 +250,10 @@ class ActivityLogger:
                 timer.cancel()
             self._slider_timers.clear()
             self._slider_pending.clear()
+            if self._edit_timer is not None:
+                self._edit_timer.cancel()
+                self._edit_timer = None
+            self._edit_pending = None
 
 
 _global_logger = None
@@ -239,3 +292,14 @@ def log_event(
 def log_slider(kind, value, ok=True, source="slider"):
     if _global_logger is not None:
         _global_logger.log_slider_change(kind=kind, value=value, ok=ok, source=source)
+
+
+def log_profile_edit(profile_name, brightness=None, colour_temp=None, ok=True, detail=""):
+    if _global_logger is not None:
+        _global_logger.log_profile_edit(
+            profile_name=profile_name,
+            brightness=brightness,
+            colour_temp=colour_temp,
+            ok=ok,
+            detail=detail,
+        )

@@ -292,6 +292,18 @@ def get_foreground_exe():
 # App Detection Manager
 # ============================================================
 
+def format_app_rule(priority, exe_path, profile_name):
+    """Build a canonical activity log rule string for an app-aware match."""
+    exe_name = os.path.basename(exe_path) if exe_path else ""
+    if priority == 3:
+        return f"custom:{exe_name}->{profile_name}" if exe_name else f"custom:{profile_name}"
+    if priority == 2:
+        return f"game:{exe_name}->{profile_name}" if exe_name else f"game:{profile_name}"
+    if priority == 1:
+        return f"office:{exe_name}->{profile_name}" if exe_name else f"office:{profile_name}"
+    return f"revert:{profile_name}"
+
+
 class AppDetector:
     """Monitors the foreground app and triggers profile switches."""
 
@@ -313,24 +325,31 @@ class AppDetector:
         """Return True when a game or custom-rule app currently holds priority (>= 2)."""
         return bool(self._active_app_pid is not None and self._active_priority >= 2)
 
-    def get_expected_profile(self):
-        """Read-only evaluation of which (priority, profile_name) should be active right now."""
+    def get_expected_match(self):
+        """Read-only evaluation of (priority, profile_name, exe_path) that should be active now."""
         if not self.config.get("app_aware_enabled", False):
-            return 0, None
+            return 0, None, None
 
-        tr_prio, tr_prof = 0, None
+        tr_prio, tr_prof, tr_exe = 0, None, None
         if self._active_app_pid is not None and psutil.pid_exists(self._active_app_pid):
-            tr_prio, tr_prof = self._classify_foreground(self._active_app_exe)
+            tr_exe = self._active_app_exe
+            tr_prio, tr_prof = self._classify_foreground(tr_exe)
 
-        fg_prio, fg_prof = self._classify_foreground(get_foreground_exe())
+        fg_exe = get_foreground_exe()
+        fg_prio, fg_prof = self._classify_foreground(fg_exe)
 
         if fg_prio > tr_prio and fg_prof:
-            return fg_prio, fg_prof
+            return fg_prio, fg_prof, fg_exe
         if tr_prio > 0 and tr_prof:
-            return tr_prio, tr_prof
+            return tr_prio, tr_prof, tr_exe
         if fg_prio > 0 and fg_prof:
-            return fg_prio, fg_prof
-        return 0, None
+            return fg_prio, fg_prof, fg_exe
+        return 0, None, None
+
+    def get_expected_profile(self):
+        """Read-only evaluation of which (priority, profile_name) should be active right now."""
+        prio, prof, _exe = self.get_expected_match()
+        return prio, prof
 
     def start(self):
         """Start the detection thread."""
@@ -554,15 +573,7 @@ class AppDetector:
 
         apply_colour = (priority >= 2) or (not bool(self.pm.config.get("ambient_mode", False)))
         ok = display.apply_profile(brightness, colour_temp, transition_ms, apply_colour=apply_colour)
-        exe_name = os.path.basename(exe_path) if exe_path else ""
-        if priority == 3:
-            rule_str = f"custom:{exe_name}->{profile_name}"
-        elif priority == 2:
-            rule_str = f"game:{exe_name}->{profile_name}"
-        elif priority == 1:
-            rule_str = f"office:{exe_name}->{profile_name}"
-        else:
-            rule_str = f"revert:{profile_name}"
+        rule_str = format_app_rule(priority, exe_path, profile_name)
         logged_colour = colour_temp if apply_colour else int(display.get_colour_temperature())
         detail = "debug" if display.is_debug_mode() else ("" if ok else "ddc_write_failed")
         activity_log.log_event(

@@ -123,6 +123,54 @@ class ProfileManager:
 
             return success
 
+    def apply_active_edits(self, profile_name):
+        """Apply edited parameters of the currently active profile without changing
+        lock state or logging false 'locked/skipped' entries (coalesced in activity log)."""
+        with self._lock:
+            profile = self.config.get_profile(profile_name)
+            if profile is None:
+                return False
+
+            brightness = profile.get("brightness", 70)
+            colour_temp = profile.get("colour_temp", 6500)
+            refresh_rate = profile.get("refresh_rate", 0)
+            transition_ms = self.config.get("transition_ms", 0)
+
+            if display.is_dimmed():
+                display.toggle_quick_dim()
+                if self.on_dim_change:
+                    try:
+                        self.on_dim_change(False)
+                    except Exception:
+                        pass
+
+            apply_colour = not bool(self.config.get("ambient_mode", False))
+            success = display.apply_profile(
+                brightness, colour_temp, transition_ms, apply_colour=apply_colour
+            )
+            logged_colour = colour_temp if apply_colour else int(display.get_colour_temperature())
+            detail = "debug" if display.is_debug_mode() else ("" if success else "ddc_write_failed")
+            activity_log.log_profile_edit(
+                profile_name,
+                brightness=brightness,
+                colour_temp=logged_colour,
+                ok=success,
+                detail=detail,
+            )
+
+            target_rate = refresh_rate if refresh_rate > 0 else display.get_max_refresh_rate()
+            if target_rate and target_rate > 0:
+                current_rate = display.get_refresh_rate()
+                if current_rate != target_rate:
+                    display.set_refresh_rate(target_rate)
+
+            if not success and self.on_apply_failed:
+                try:
+                    self.on_apply_failed()
+                except Exception:
+                    pass
+            return success
+
     def get_active(self):
         """Return the name of the currently active profile."""
         return self.config.get_active_profile()

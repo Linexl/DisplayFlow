@@ -108,8 +108,6 @@ class ScheduleManager:
 
     def _check_sun_schedule(self):
         """Check if we should switch based on sunrise/sunset."""
-        if self._is_ambient_paused and self._is_ambient_paused():
-            return
         sun_config = self.config.get("sun_schedule", {})
         if not sun_config.get("enabled", False):
             return
@@ -119,22 +117,51 @@ class ScheduleManager:
             return
 
         now = datetime.datetime.now()
+        is_paused = bool(self._is_ambient_paused and self._is_ambient_paused())
 
         # Check sunrise
         if (not self._sun_switched_today["sunrise"]
                 and self._sunrise_time <= now
                 and now < self._sunrise_time + datetime.timedelta(minutes=2)):
             profile = sun_config.get("sunrise_profile", "Work")
-            self.pm.switch(profile, source="sun", rule=f"sun:sunrise->{profile}")
+            sr_str = self._sunrise_time.strftime("%H:%M")
+            rule_str = f"sun:sunrise@{sr_str}->{profile}"
             self._sun_switched_today["sunrise"] = True
+            if is_paused:
+                prof = self.config.get_profile(profile)
+                activity_log.log_event(
+                    source="sun",
+                    rule=rule_str,
+                    profile=profile,
+                    brightness=prof.get("brightness") if prof else None,
+                    colour_temp=prof.get("colour_temp") if prof else None,
+                    status="skipped",
+                    detail="game_paused",
+                )
+            else:
+                self.pm.switch(profile, source="sun", rule=rule_str)
 
         # Check sunset
         if (not self._sun_switched_today["sunset"]
                 and self._sunset_time <= now
                 and now < self._sunset_time + datetime.timedelta(minutes=2)):
             profile = sun_config.get("sunset_profile", "Code")
-            self.pm.switch(profile, source="sun", rule=f"sun:sunset->{profile}")
+            ss_str = self._sunset_time.strftime("%H:%M")
+            rule_str = f"sun:sunset@{ss_str}->{profile}"
             self._sun_switched_today["sunset"] = True
+            if is_paused:
+                prof = self.config.get_profile(profile)
+                activity_log.log_event(
+                    source="sun",
+                    rule=rule_str,
+                    profile=profile,
+                    brightness=prof.get("brightness") if prof else None,
+                    colour_temp=prof.get("colour_temp") if prof else None,
+                    status="skipped",
+                    detail="game_paused",
+                )
+            else:
+                self.pm.switch(profile, source="sun", rule=rule_str)
 
     def get_sun_times(self):
         """Return today's sunrise/sunset as strings. For display in UI."""
@@ -144,9 +171,9 @@ class ScheduleManager:
                     self._sunset_time.strftime("%H:%M"))
         return None, None
 
-    def get_scheduled_profile_now(self, now=None):
-        """Compute which profile should be active right now according to enabled
-        fixed-time and sunrise/sunset rules (no historical replay)."""
+    def get_scheduled_rule_now(self, now=None):
+        """Compute (profile_name, rule_str) that should be active right now according to
+        enabled fixed-time and sunrise/sunset rules (no historical replay)."""
         now = now or datetime.datetime.now()
         events = []
 
@@ -162,7 +189,7 @@ class ScheduleManager:
                     minute = int(parts[1])
                     second = int(parts[2]) if len(parts) > 2 else 0
                     trig = now.replace(hour=hour, minute=minute, second=second, microsecond=0)
-                    events.append((trig, profile))
+                    events.append((trig, profile, f"schedule:{time_str}->{profile}"))
                 except (ValueError, IndexError):
                     continue
 
@@ -172,24 +199,32 @@ class ScheduleManager:
             if self._sunrise_time is not None:
                 p = sun_config.get("sunrise_profile", "Work")
                 if p and self.config.get_profile(p) is not None:
-                    events.append((self._sunrise_time, p))
+                    sr_str = self._sunrise_time.strftime("%H:%M")
+                    events.append((self._sunrise_time, p, f"sun:sunrise@{sr_str}->{p}"))
             if self._sunset_time is not None:
                 p = sun_config.get("sunset_profile", "Code")
                 if p and self.config.get_profile(p) is not None:
-                    events.append((self._sunset_time, p))
+                    ss_str = self._sunset_time.strftime("%H:%M")
+                    events.append((self._sunset_time, p, f"sun:sunset@{ss_str}->{p}"))
 
         if not events:
-            return None
+            return None, None
 
         events.sort(key=lambda item: item[0])
-        chosen = None
-        for trig, profile in events:
+        chosen_profile, chosen_rule = None, None
+        for trig, profile, rule_str in events:
             if trig <= now:
-                chosen = profile
-        if chosen is None:
+                chosen_profile, chosen_rule = profile, rule_str
+        if chosen_profile is None:
             # Before the first trigger of today -> wrap to the last trigger of the day
-            chosen = events[-1][1]
-        return chosen
+            chosen_profile, chosen_rule = events[-1][1], events[-1][2]
+        return chosen_profile, chosen_rule
+
+    def get_scheduled_profile_now(self, now=None):
+        """Compute which profile should be active right now according to enabled
+        fixed-time and sunrise/sunset rules (no historical replay)."""
+        profile, _rule = self.get_scheduled_rule_now(now=now)
+        return profile
 
     def get_ambient_temp_now(self, now=None):
         """Calculate the target ambient colour temperature (3500K-6500K) for `now`."""

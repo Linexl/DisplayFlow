@@ -226,7 +226,14 @@ class DisplayStateReconciler:
         """Calculate what profile, brightness, colour temp, and refresh rate should apply now.
         If `fallback_profile` is supplied (e.g., exiting a game rule), it is used when no
         schedule rule applies or when locked, instead of staying stuck on the game profile."""
-        prio, app_prof = self.appdet.get_expected_profile() if self.appdet else (0, None)
+        if self.appdet:
+            if hasattr(self.appdet, "get_expected_match"):
+                prio, app_prof, app_exe = self.appdet.get_expected_match()
+            else:
+                prio, app_prof = self.appdet.get_expected_profile()
+                app_exe = None
+        else:
+            prio, app_prof, app_exe = 0, None, None
         locked = bool(self.config.get("profile_lock", False))
         pause_ambient = False
         valid_fallback = (
@@ -238,15 +245,24 @@ class DisplayStateReconciler:
         if prio > 0 and app_prof and self.config.get_profile(app_prof) is not None:
             desired_profile = app_prof
             pause_ambient = prio >= 2
-            matched_rule = f"app_aware:{desired_profile}"
+            if app_exe:
+                from appdetect import format_app_rule
+                matched_rule = format_app_rule(prio, app_exe, desired_profile)
+            else:
+                matched_rule = f"app_aware:{desired_profile}"
         elif locked:
             desired_profile = valid_fallback or self.config.get_active_profile()
             matched_rule = f"locked:{desired_profile}"
         else:
-            sched_prof = self.sm.get_scheduled_profile_now(now=now) if self.sm else None
+            if self.sm and hasattr(self.sm, "get_scheduled_rule_now"):
+                sched_prof, sched_rule = self.sm.get_scheduled_rule_now(now=now)
+            elif self.sm:
+                sched_prof, sched_rule = self.sm.get_scheduled_profile_now(now=now), None
+            else:
+                sched_prof, sched_rule = None, None
             if sched_prof:
                 desired_profile = sched_prof
-                matched_rule = f"schedule:{desired_profile}"
+                matched_rule = sched_rule or f"schedule:{desired_profile}"
             elif valid_fallback:
                 desired_profile = valid_fallback
                 matched_rule = f"fallback:{desired_profile}"
@@ -279,6 +295,8 @@ class DisplayStateReconciler:
 
         if ambient_k is not None:
             matched_rule = f"{matched_rule}+ambient"
+        if keep_dim:
+            matched_rule = f"{matched_rule}+dim"
 
         rr = int(profile.get("refresh_rate", 0) or 0)
         target_rate = rr if rr > 0 else display.get_max_refresh_rate()
@@ -356,6 +374,8 @@ class DisplayStateReconciler:
                 expected = self.compute_expected_state(fallback_profile=fallback_profile)
                 any_change = False
                 colour_ok = True
+                colour_applied = False
+                brightness_applied = False
 
                 # 1. Reconcile colour temperature (gamma ramp) if drifted or reset
                 if (
@@ -363,6 +383,7 @@ class DisplayStateReconciler:
                     or not display.check_gamma_ramp_intact()
                 ):
                     colour_ok = bool(display.set_colour_temperature(expected["colour_temp"]))
+                    colour_applied = True
                     any_change = True
 
                 # 2. Reconcile refresh rate if mismatched
@@ -378,6 +399,7 @@ class DisplayStateReconciler:
                     actual_b = int(mon["brightness"])
                     if abs(actual_b - expected["brightness"]) > 1:
                         any_change = True
+                        brightness_applied = True
                         write_ok = display.set_brightness(expected["brightness"])
                         if not write_ok:
                             if idx < last_idx:
@@ -432,11 +454,18 @@ class DisplayStateReconciler:
                             else ("ddc_not_ready" if not ddc_ready else "ddc_write_failed")
                         )
                     )
+                    colour_only = (
+                        reason == "gamma_watchdog"
+                        and colour_applied
+                        and not brightness_applied
+                        and not profile_changed
+                        and overall_ok
+                    )
                     activity_log.log_event(
                         source=reason,
                         rule=expected.get("matched_rule", ""),
                         profile=expected["profile"],
-                        brightness=expected["brightness"],
+                        brightness=None if colour_only else expected["brightness"],
                         colour_temp=expected["colour_temp"],
                         status="success" if overall_ok else "failed",
                         detail=detail,

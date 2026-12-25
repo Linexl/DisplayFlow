@@ -124,7 +124,7 @@ class HotkeyManager:
         cached = display.get_cached_monitor_info() or {}
         res_b = display.QUICK_DIM_LEVEL if is_dimmed else cached.get("brightness")
         activity_log.log_event(
-            source="quick_dim",
+            source="hotkey",
             rule="dim:on" if is_dimmed else "dim:off",
             brightness=res_b,
             status="success",

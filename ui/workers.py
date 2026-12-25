@@ -72,9 +72,10 @@ def run_async(fn, on_result=None, on_error=None, *args, **kwargs):
 class HardwareDispatcher(QObject):
     """Debounced, serialized latest-wins dispatcher for slider brightness/colour updates."""
 
-    def __init__(self, debounce_ms=40, parent=None):
+    def __init__(self, debounce_ms=40, source="slider", parent=None):
         super().__init__(parent)
         self._debounce_ms = debounce_ms
+        self._source = source
         self._pending_brightness = None
         self._pending_colour = None
         self._lock = threading.Lock()
@@ -115,10 +116,10 @@ class HardwareDispatcher(QObject):
         def execute():
             if b_val is not None:
                 ok_b = display.set_brightness(b_val)
-                activity_log.log_slider("brightness", b_val, ok=bool(ok_b))
+                activity_log.log_slider("brightness", b_val, ok=bool(ok_b), source=self._source)
             if c_val is not None:
                 ok_c = display.set_colour_temperature(c_val)
-                activity_log.log_slider("colour_temp", c_val, ok=bool(ok_c))
+                activity_log.log_slider("colour_temp", c_val, ok=bool(ok_c), source=self._source)
 
         def on_done(_=None):
             with self._lock:

@@ -144,7 +144,7 @@ def main():
     sm = ScheduleManager(pm, config)
     appdet = AppDetector(config, pm)
     watchdog_stop = threading.Event()
-    dispatcher = HardwareDispatcher(debounce_ms=40)
+    dispatcher = HardwareDispatcher(debounce_ms=40, source="flyout")
 
     # 5. Twinkle Tray style flyout & system tray
     flyout = TrayFlyout(pm, config, dispatcher=dispatcher)

@@ -760,9 +760,9 @@ class _ProfilesPage(_BaseSettingsPage):
         }
         self.win.config.set_profile(name, profile)
 
-        # If editing the currently active profile, apply asynchronously
+        # If editing the currently active profile, apply asynchronously without bogus lock-skip logs
         if apply_if_active and name == self.win.pm.get_active():
-            run_async(lambda: self.win.pm.switch(name, source="manual", rule=f"profile:{name}"))
+            run_async(lambda: self.win.pm.apply_active_edits(name))
 
     def _apply_current_profile(self):
         if not self._current_key:
@@ -1533,7 +1533,7 @@ class _DisplaysPage(_BaseSettingsPage):
             parent=win,
         )
         self.win = win
-        self._dispatcher = HardwareDispatcher(debounce_ms=40, parent=self)
+        self._dispatcher = HardwareDispatcher(debounce_ms=40, source="displays", parent=self)
         self._refreshing = False
         self._last_refresh_ts = 0.0
         self._profile_keys = []
@@ -1787,11 +1787,13 @@ class _DisplaysPage(_BaseSettingsPage):
 
 class _AboutPage(_BaseSettingsPage):
     updateResult = Signal(object, object, object)
+    updateError = Signal(str)
 
     def __init__(self, win):
         super().__init__("aboutPage", t("settings.tabs.about"), parent=win)
         self.win = win
         self.updateResult.connect(self._handle_update_result)
+        self.updateError.connect(self._handle_update_error)
 
         hero = CardWidget(self.container)
         hero.setBorderRadius(8)
@@ -1867,7 +1869,16 @@ class _AboutPage(_BaseSettingsPage):
             except RuntimeError:
                 pass
 
-        check_for_update(_emit_result)
+        def _emit_error(err_msg):
+            try:
+                self.updateError.emit(str(err_msg or ""))
+            except RuntimeError:
+                pass
+
+        check_for_update(_emit_result, on_error=_emit_error)
+
+    def _handle_update_error(self, _err_msg):
+        self.win.show_warning(t("about.check_failed"))
 
     def _handle_update_result(self, version, url, installer_url=None):
         if version and url:
@@ -1988,15 +1999,23 @@ class _LogsPage(_BaseSettingsPage):
         text = str(rule or "")
         if not text:
             return "—"
-        ambient_suffix = ""
-        if text.endswith("+ambient"):
-            text = text[:-len("+ambient")]
-            ambient_suffix = f" + {t('logs.src_ambient')}"
+        modifiers = []
+        while True:
+            if text.endswith("+dim"):
+                text = text[:-len("+dim")]
+                modifiers.append(t("logs.src_quick_dim"))
+            elif text.endswith("+ambient"):
+                text = text[:-len("+ambient")]
+                modifiers.append(t("logs.src_ambient"))
+            else:
+                break
+        modifiers.reverse()
+        suffix = f" + {' + '.join(modifiers)}" if modifiers else ""
 
         if text == "dim:on":
-            return t("logs.rule_dim_on") + ambient_suffix
+            return t("logs.rule_dim_on") + suffix
         if text == "dim:off":
-            return t("logs.rule_dim_off") + ambient_suffix
+            return t("logs.rule_dim_off") + suffix
         if text == "ambient":
             return t("logs.rule_ambient")
         if text == "slider:brightness":
@@ -2007,27 +2026,32 @@ class _LogsPage(_BaseSettingsPage):
         if ":" in text:
             kind, payload = text.split(":", 1)
             if kind == "profile":
-                return t_profile(payload) + ambient_suffix
+                return t_profile(payload) + suffix
             if kind == "schedule":
                 if "->" in payload:
                     time_str, prof = payload.split("->", 1)
-                    return f"{time_str} → {t_profile(prof)}{ambient_suffix}"
-                return f"{t('logs.rule_schedule')} → {t_profile(payload)}{ambient_suffix}"
+                    return f"{t('logs.rule_schedule')} {time_str} → {t_profile(prof)}{suffix}"
+                return f"{t('logs.rule_schedule')} → {t_profile(payload)}{suffix}"
             if kind == "sun":
-                ev_str, prof = payload.split("->", 1) if "->" in payload else (payload, "")
-                ev_label = t("logs.rule_sunrise") if ev_str == "sunrise" else t("logs.rule_sunset")
-                return f"{ev_label} → {t_profile(prof)}{ambient_suffix}" if prof else ev_label
+                ev_part, prof = payload.split("->", 1) if "->" in payload else (payload, "")
+                if "@" in ev_part:
+                    ev_name, time_str = ev_part.split("@", 1)
+                else:
+                    ev_name, time_str = ev_part, ""
+                ev_label = t("logs.rule_sunrise") if ev_name == "sunrise" else t("logs.rule_sunset")
+                head = f"{ev_label} {time_str}" if time_str else ev_label
+                return f"{head} → {t_profile(prof)}{suffix}" if prof else f"{head}{suffix}"
             if kind in ("custom", "game", "office"):
                 label = t(f"logs.rule_{kind}")
                 if "->" in payload:
                     exe, prof = payload.split("->", 1)
-                    return f"{label} ({exe}) → {t_profile(prof)}{ambient_suffix}"
-                return f"{label} → {t_profile(payload)}{ambient_suffix}"
+                    return f"{label} ({exe}) → {t_profile(prof)}{suffix}"
+                return f"{label} → {t_profile(payload)}{suffix}"
             if kind == "revert":
-                return f"{t('logs.rule_revert')} → {t_profile(payload)}{ambient_suffix}"
+                return f"{t('logs.rule_revert')} → {t_profile(payload)}{suffix}"
             if kind in ("locked", "app_aware", "current", "fallback"):
-                return f"{t(f'logs.rule_{kind}')} → {t_profile(payload)}{ambient_suffix}"
-        return text + ambient_suffix
+                return f"{t(f'logs.rule_{kind}')} → {t_profile(payload)}{suffix}"
+        return text + suffix
 
     def _format_change(self, entry):
         parts = []
