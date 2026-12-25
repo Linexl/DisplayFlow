@@ -14,6 +14,7 @@ import threading
 from PySide6.QtCore import Signal
 from PySide6.QtWidgets import QWidget
 
+import activity_log
 import display
 
 
@@ -237,11 +238,21 @@ class DisplayStateReconciler:
         if prio > 0 and app_prof and self.config.get_profile(app_prof) is not None:
             desired_profile = app_prof
             pause_ambient = prio >= 2
+            matched_rule = f"app_aware:{desired_profile}"
         elif locked:
             desired_profile = valid_fallback or self.config.get_active_profile()
+            matched_rule = f"locked:{desired_profile}"
         else:
             sched_prof = self.sm.get_scheduled_profile_now(now=now) if self.sm else None
-            desired_profile = sched_prof or valid_fallback or self.config.get_active_profile()
+            if sched_prof:
+                desired_profile = sched_prof
+                matched_rule = f"schedule:{desired_profile}"
+            elif valid_fallback:
+                desired_profile = valid_fallback
+                matched_rule = f"fallback:{desired_profile}"
+            else:
+                desired_profile = self.config.get_active_profile()
+                matched_rule = f"current:{desired_profile}"
 
         profile = self.config.get_profile(desired_profile)
         if profile is None:
@@ -266,6 +277,9 @@ class DisplayStateReconciler:
             int(ambient_k) if ambient_k is not None else int(profile.get("colour_temp", 6500))
         )
 
+        if ambient_k is not None:
+            matched_rule = f"{matched_rule}+ambient"
+
         rr = int(profile.get("refresh_rate", 0) or 0)
         target_rate = rr if rr > 0 else display.get_max_refresh_rate()
 
@@ -276,6 +290,7 @@ class DisplayStateReconciler:
             "refresh_rate": target_rate,
             "pause_ambient": pause_ambient,
             "keep_dim": keep_dim,
+            "matched_rule": matched_rule,
         }
 
     def schedule_reconcile(self, reason="wake", initial_delay_s=None, fallback_profile=None):
@@ -339,13 +354,16 @@ class DisplayStateReconciler:
                     return
 
                 expected = self.compute_expected_state(fallback_profile=fallback_profile)
+                any_change = False
+                colour_ok = True
 
                 # 1. Reconcile colour temperature (gamma ramp) if drifted or reset
                 if (
                     abs(display.get_colour_temperature() - expected["colour_temp"]) > 50
                     or not display.check_gamma_ramp_intact()
                 ):
-                    display.set_colour_temperature(expected["colour_temp"])
+                    colour_ok = bool(display.set_colour_temperature(expected["colour_temp"]))
+                    any_change = True
 
                 # 2. Reconcile refresh rate if mismatched
                 target_rate = expected["refresh_rate"]
@@ -359,6 +377,7 @@ class DisplayStateReconciler:
                 if ddc_ready:
                     actual_b = int(mon["brightness"])
                     if abs(actual_b - expected["brightness"]) > 1:
+                        any_change = True
                         write_ok = display.set_brightness(expected["brightness"])
                         if not write_ok:
                             if idx < last_idx:
@@ -380,7 +399,9 @@ class DisplayStateReconciler:
                     self._pending_sync.set()
 
                 # 4. Sync active profile / dim state and notify UI cleanly
-                if self.pm.get_active() != expected["profile"]:
+                profile_changed = self.pm.get_active() != expected["profile"]
+                if profile_changed:
+                    any_change = True
                     if display.is_dimmed() and not expected["keep_dim"]:
                         display.toggle_quick_dim()
                         if self.pm.on_dim_change:
@@ -399,6 +420,27 @@ class DisplayStateReconciler:
                         self.on_state_synced()
                     except Exception:
                         pass
+
+                overall_ok = bool(brightness_ok and colour_ok)
+                if any_change or not overall_ok:
+                    detail = (
+                        "debug"
+                        if display.is_debug_mode()
+                        else (
+                            ""
+                            if overall_ok
+                            else ("ddc_not_ready" if not ddc_ready else "ddc_write_failed")
+                        )
+                    )
+                    activity_log.log_event(
+                        source=reason,
+                        rule=expected.get("matched_rule", ""),
+                        profile=expected["profile"],
+                        brightness=expected["brightness"],
+                        colour_temp=expected["colour_temp"],
+                        status="success" if overall_ok else "failed",
+                        detail=detail,
+                    )
                 return
         finally:
             with self._lock:

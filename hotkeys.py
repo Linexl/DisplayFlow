@@ -114,12 +114,22 @@ class HotkeyManager:
     def _make_switch_handler(self, profile_name):
         def handler():
             # Manual hotkey always forces (bypasses lock)
-            self.pm.switch(profile_name, force=True)
+            self.pm.switch(profile_name, force=True, source="hotkey", rule=f"profile:{profile_name}")
         return handler
 
     def _on_dim(self):
+        import activity_log
         import display
         is_dimmed = display.toggle_quick_dim()
+        cached = display.get_cached_monitor_info() or {}
+        res_b = display.QUICK_DIM_LEVEL if is_dimmed else cached.get("brightness")
+        activity_log.log_event(
+            source="quick_dim",
+            rule="dim:on" if is_dimmed else "dim:off",
+            brightness=res_b,
+            status="success",
+            detail="debug" if display.is_debug_mode() else "",
+        )
         if self.on_dim_toggle:
             try:
                 self.on_dim_toggle(is_dimmed)

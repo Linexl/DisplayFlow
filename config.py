@@ -52,6 +52,7 @@ DEFAULTS = {
     "productivity_detect_enabled": False,
     "productivity_detect_profile": "Work",
     "app_rules": [],
+    "logging_enabled": False,
 }
 
 

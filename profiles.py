@@ -4,6 +4,7 @@ Switches between named profiles, applying display settings.
 """
 
 import threading
+import activity_log
 import display
 
 
@@ -18,13 +19,25 @@ class ProfileManager:
         self.on_ambient_change = None  # callback(ambient: bool) — set after construction
         self.on_apply_failed = None    # callback() — marks pending hardware sync retry
 
-    def switch(self, profile_name, force=False):
+    def switch(self, profile_name, force=False, source=None, rule=None):
         """Switch to a named profile. Returns True on success.
         force=True for manual switches (hotkey/tray) — also auto-locks.
         force=False for scheduled/ambient switches — blocked by lock."""
+        eff_source = source or ("manual" if force else "schedule")
+        eff_rule = rule or f"profile:{profile_name}"
         with self._lock:
             # Check profile lock (force bypasses it — used by manual switches)
             if not force and self.config.get("profile_lock", False):
+                prof = self.config.get_profile(profile_name)
+                activity_log.log_event(
+                    source=eff_source,
+                    rule=eff_rule,
+                    profile=profile_name,
+                    brightness=prof.get("brightness") if prof else None,
+                    colour_temp=prof.get("colour_temp") if prof else None,
+                    status="skipped",
+                    detail="locked",
+                )
                 return False
 
             # Manual switch auto-locks
@@ -67,6 +80,17 @@ class ProfileManager:
             apply_colour = bool(force) or (not bool(self.config.get("ambient_mode", False)))
             success = display.apply_profile(
                 brightness, colour_temp, transition_ms, apply_colour=apply_colour
+            )
+            logged_colour = colour_temp if apply_colour else int(display.get_colour_temperature())
+            detail = "debug" if display.is_debug_mode() else ("" if success else "ddc_write_failed")
+            activity_log.log_event(
+                source=eff_source,
+                rule=eff_rule,
+                profile=profile_name,
+                brightness=brightness,
+                colour_temp=logged_colour,
+                status="success" if success else "failed",
+                detail=detail,
             )
 
             # Apply refresh rate (0 = highest available refresh rate)

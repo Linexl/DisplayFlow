@@ -6,6 +6,7 @@ Switches profiles based on fixed times or sunrise/sunset.
 import threading
 import datetime
 import schedule
+import activity_log
 import display
 
 try:
@@ -51,11 +52,19 @@ class ScheduleManager:
         self._sun_switched_today = {"sunrise": False, "sunset": False}
         self._load_rules()
 
-    def _on_scheduled_switch(self, profile):
+    def _on_scheduled_switch(self, profile, time_str=""):
         """Execute a fixed-time schedule switch unless paused by an active game/custom rule."""
+        rule_str = f"schedule:{time_str}->{profile}" if time_str else f"schedule:{profile}"
         if self._is_ambient_paused and self._is_ambient_paused():
+            activity_log.log_event(
+                source="schedule",
+                rule=rule_str,
+                profile=profile,
+                status="skipped",
+                detail="game_paused",
+            )
             return
-        self.pm.switch(profile)
+        self.pm.switch(profile, source="schedule", rule=rule_str)
 
     def _load_rules(self):
         """Register fixed schedule rules from config."""
@@ -67,7 +76,7 @@ class ScheduleManager:
             profile = rule.get("profile", "")
             if time_str and profile:
                 try:
-                    schedule.every().day.at(time_str).do(self._on_scheduled_switch, profile)
+                    schedule.every().day.at(time_str).do(self._on_scheduled_switch, profile, time_str)
                 except Exception:
                     pass
 
@@ -116,7 +125,7 @@ class ScheduleManager:
                 and self._sunrise_time <= now
                 and now < self._sunrise_time + datetime.timedelta(minutes=2)):
             profile = sun_config.get("sunrise_profile", "Work")
-            self.pm.switch(profile)
+            self.pm.switch(profile, source="sun", rule=f"sun:sunrise->{profile}")
             self._sun_switched_today["sunrise"] = True
 
         # Check sunset
@@ -124,7 +133,7 @@ class ScheduleManager:
                 and self._sunset_time <= now
                 and now < self._sunset_time + datetime.timedelta(minutes=2)):
             profile = sun_config.get("sunset_profile", "Code")
-            self.pm.switch(profile)
+            self.pm.switch(profile, source="sun", rule=f"sun:sunset->{profile}")
             self._sun_switched_today["sunset"] = True
 
     def get_sun_times(self):
@@ -233,7 +242,20 @@ class ScheduleManager:
         # Apply immediately when forced, or when the difference is noticeable (>100K)
         current_k = display.get_colour_temperature()
         if force or abs(current_k - target_k) > 100:
-            display.set_colour_temperature(target_k)
+            ok = display.set_colour_temperature(target_k)
+            if force or abs(current_k - target_k) >= 50 or not ok:
+                detail = (
+                    "debug"
+                    if display.is_debug_mode()
+                    else ("" if ok else "gamma_failed")
+                )
+                activity_log.log_event(
+                    source="ambient",
+                    rule="ambient",
+                    colour_temp=target_k,
+                    status="success" if ok else "failed",
+                    detail=detail,
+                )
 
     def get_ambient_temp(self):
         """Return what colour temp ambient mode would set right now."""

@@ -268,7 +268,7 @@ class TrayApp(QObject):
         for name in self.pm.get_profile_names():
             label = f"●  {t_profile(name)}" if name == active else f"    {t_profile(name)}"
             act = Action(label, profiles_menu)
-            act.triggered.connect(lambda checked=False, n=name: run_async(lambda: self.pm.switch(n, force=True)))
+            act.triggered.connect(lambda checked=False, n=name: run_async(lambda: self.pm.switch(n, force=True, source="tray", rule=f"profile:{n}")))
             profiles_menu.addAction(act)
         menu.addMenu(profiles_menu)
 

@@ -3,6 +3,7 @@ DisplayFlow — Twinkle Tray Style Settings Window
 Built with PySide6-Fluent-Widgets (FluentWindow, WinUI 3 cards, auto-save everywhere).
 """
 
+import datetime
 import json
 import math
 import time
@@ -10,14 +11,17 @@ import urllib.request
 from pathlib import Path
 
 from PySide6.QtCore import QEasingCurve, QEvent, QPoint, QPropertyAnimation, QRect, Qt, QTimer, Signal
-from PySide6.QtGui import QPixmap
+from PySide6.QtGui import QColor, QPixmap
 from PySide6.QtWidgets import (
+    QAbstractItemView,
     QApplication,
     QHBoxLayout,
+    QHeaderView,
     QLabel,
     QListWidget,
     QSizePolicy,
     QStackedWidget,
+    QTableWidgetItem,
     QVBoxLayout,
     QWidget,
 )
@@ -41,13 +45,16 @@ from qfluentwidgets import (
     StrongBodyLabel,
     SubtitleLabel,
     SwitchButton,
+    TableWidget,
     TitleLabel,
     Theme,
+    isDarkTheme,
     qconfig,
     setTheme,
     setThemeColor,
 )
 
+import activity_log
 import autostart
 import display
 from config import DEFAULTS
@@ -656,11 +663,14 @@ class _ProfilesPage(_BaseSettingsPage):
         self.win.notify_profiles_changed()
 
     def update_apply_button_state(self):
-        if not self._current_key:
-            return
-        is_active = self._current_key == self.win.pm.get_active()
-        self.apply_btn.setText(t("profiles.active") if is_active else t("profiles.apply_now"))
-        self.apply_btn.setEnabled(not is_active)
+        try:
+            if not self._current_key:
+                return
+            is_active = self._current_key == self.win.pm.get_active()
+            self.apply_btn.setText(t("profiles.active") if is_active else t("profiles.apply_now"))
+            self.apply_btn.setEnabled(not is_active)
+        except RuntimeError:
+            pass
 
     def _select_profile(self, key):
         if key == self._current_key:
@@ -752,7 +762,7 @@ class _ProfilesPage(_BaseSettingsPage):
 
         # If editing the currently active profile, apply asynchronously
         if apply_if_active and name == self.win.pm.get_active():
-            run_async(lambda: self.win.pm.switch(name))
+            run_async(lambda: self.win.pm.switch(name, source="manual", rule=f"profile:{name}"))
 
     def _apply_current_profile(self):
         if not self._current_key:
@@ -767,7 +777,7 @@ class _ProfilesPage(_BaseSettingsPage):
         self.apply_btn.setEnabled(False)
         self.apply_btn.setText(t("profiles.active"))
         run_async(
-            lambda: self.win.pm.switch(name, force=True),
+            lambda: self.win.pm.switch(name, force=True, source="manual", rule=f"profile:{name}"),
             on_result=lambda _: self.update_apply_button_state(),
         )
 
@@ -818,7 +828,7 @@ class _ProfilesPage(_BaseSettingsPage):
         hk = self.win.hk
         def bg_cleanup():
             if was_active:
-                self.win.pm.switch(next_key, force=True)
+                self.win.pm.switch(next_key, force=True, source="manual", rule=f"profile:{next_key}")
             if hk:
                 hk.reload()
         run_async(bg_cleanup)
@@ -1676,7 +1686,7 @@ class _DisplaysPage(_BaseSettingsPage):
         if key == self.win.pm.get_active():
             return
         run_async(
-            lambda: self.win.pm.switch(key, force=True),
+            lambda: self.win.pm.switch(key, force=True, source="manual", rule=f"profile:{key}"),
             on_result=lambda _: self.update_quick_state(),
         )
 
@@ -1828,15 +1838,36 @@ class _AboutPage(_BaseSettingsPage):
         upstream_card.add_control(upstream_btn)
         self.v_layout.addWidget(upstream_card)
 
+        self.logging_card = SwitchRowCard(
+            t("about.logging_title"),
+            t("about.logging_desc"),
+            checked=bool(win.config.get("logging_enabled", False)),
+            parent=self.container,
+        )
+        self.logging_card.toggled.connect(self._on_logging_toggle)
+        self.v_layout.addWidget(self.logging_card)
+
         self.v_layout.addStretch(1)
+
+    def _on_logging_toggle(self, enabled):
+        enabled = bool(enabled)
+        self.win.config.set("logging_enabled", enabled)
+        if not enabled:
+            logger = activity_log.get_logger()
+            if logger is not None:
+                logger.clear()
+        self.win.set_logs_tab_visible(enabled)
 
     def _check_update(self):
         self.win.show_info(t("about.checking_update"))
-        check_for_update(
-            lambda version, url, installer_url=None: self.updateResult.emit(
-                version, url, installer_url
-            )
-        )
+
+        def _emit_result(version, url, installer_url=None):
+            try:
+                self.updateResult.emit(version, url, installer_url)
+            except RuntimeError:
+                pass
+
+        check_for_update(_emit_result)
 
     def _handle_update_result(self, version, url, installer_url=None):
         if version and url:
@@ -1852,13 +1883,248 @@ class _AboutPage(_BaseSettingsPage):
             self.win.show_info(t("about.up_to_date"))
 
 
+class _LogsPage(_BaseSettingsPage):
+    """Rolling 24-hour activity log viewer (shown when logging is enabled in About)."""
+
+    _FILTER_KEYS = ("all", "success", "failed", "skipped")
+
+    def __init__(self, win):
+        super().__init__(
+            "logsPage",
+            t("settings.tabs.logs"),
+            t("logs.subtitle"),
+            parent=win,
+        )
+        self.win = win
+
+        toolbar_card = CardWidget(self.container)
+        toolbar_card.setBorderRadius(8)
+        tb_layout = QHBoxLayout(toolbar_card)
+        tb_layout.setContentsMargins(16, 12, 16, 12)
+        tb_layout.setSpacing(8)
+
+        self.count_label = BodyLabel(t("logs.count", count=0), toolbar_card)
+        tb_layout.addWidget(self.count_label)
+        tb_layout.addStretch(1)
+
+        self.filter_combo = ComboBox(toolbar_card)
+        self.filter_combo.setFixedWidth(130)
+        self.filter_combo.addItems([
+            t("logs.filter_all"),
+            t("logs.status_success"),
+            t("logs.status_failed"),
+            t("logs.status_skipped"),
+        ])
+        self.filter_combo.currentIndexChanged.connect(lambda _: self.refresh_logs())
+        tb_layout.addWidget(self.filter_combo)
+
+        refresh_btn = PushButton(FIF.SYNC, t("logs.refresh"), toolbar_card)
+        refresh_btn.clicked.connect(self.refresh_logs)
+        tb_layout.addWidget(refresh_btn)
+
+        clear_btn = PushButton(FIF.DELETE, t("logs.clear"), toolbar_card)
+        clear_btn.clicked.connect(self._clear_logs)
+        tb_layout.addWidget(clear_btn)
+        self.v_layout.addWidget(toolbar_card)
+
+        table_card = CardWidget(self.container)
+        table_card.setBorderRadius(8)
+        tc_layout = QVBoxLayout(table_card)
+        tc_layout.setContentsMargins(12, 12, 12, 12)
+        tc_layout.setSpacing(0)
+
+        self.table = TableWidget(table_card)
+        self.table.setColumnCount(5)
+        self.table.setHorizontalHeaderLabels([
+            t("logs.col_time"),
+            t("logs.col_source"),
+            t("logs.col_rule"),
+            t("logs.col_change"),
+            t("logs.col_status"),
+        ])
+        self.table.setBorderVisible(False)
+        self.table.setBorderRadius(6)
+        self.table.setWordWrap(False)
+        self.table.setEditTriggers(QAbstractItemView.NoEditTriggers)
+        self.table.setSelectionBehavior(QAbstractItemView.SelectRows)
+        self.table.setSelectionMode(QAbstractItemView.SingleSelection)
+        self.table.verticalHeader().hide()
+        self.table.verticalHeader().setDefaultSectionSize(34)
+        self.table.setMinimumHeight(360)
+
+        header = self.table.horizontalHeader()
+        header.setSectionResizeMode(0, QHeaderView.ResizeToContents)
+        header.setSectionResizeMode(1, QHeaderView.ResizeToContents)
+        header.setSectionResizeMode(2, QHeaderView.Stretch)
+        header.setSectionResizeMode(3, QHeaderView.Stretch)
+        header.setSectionResizeMode(4, QHeaderView.ResizeToContents)
+        tc_layout.addWidget(self.table)
+
+        self.empty_label = BodyLabel(t("logs.empty"), table_card)
+        self.empty_label.setAlignment(Qt.AlignCenter)
+        self.empty_label.setMinimumHeight(140)
+        self.empty_label.setTextColor("#666666", "#A0A0A0")
+        tc_layout.addWidget(self.empty_label)
+        self.v_layout.addWidget(table_card, 1)
+
+        self.refresh_logs()
+
+    def _format_time(self, entry):
+        raw = str(entry.get("time", "") or "")
+        today_prefix = datetime.date.today().strftime("%Y-%m-%d ")
+        if raw.startswith(today_prefix):
+            return raw[len(today_prefix):]
+        if len(raw) >= 19:
+            return raw[5:19]
+        return raw
+
+    def _format_source(self, source):
+        src = str(source or "")
+        key = f"logs.src_{src}"
+        label = t(key)
+        return label if label != key else src
+
+    def _format_rule(self, rule):
+        text = str(rule or "")
+        if not text:
+            return "—"
+        ambient_suffix = ""
+        if text.endswith("+ambient"):
+            text = text[:-len("+ambient")]
+            ambient_suffix = f" + {t('logs.src_ambient')}"
+
+        if text == "dim:on":
+            return t("logs.rule_dim_on") + ambient_suffix
+        if text == "dim:off":
+            return t("logs.rule_dim_off") + ambient_suffix
+        if text == "ambient":
+            return t("logs.rule_ambient")
+        if text == "slider:brightness":
+            return t("logs.rule_slider_brightness")
+        if text == "slider:colour_temp":
+            return t("logs.rule_slider_colour")
+
+        if ":" in text:
+            kind, payload = text.split(":", 1)
+            if kind == "profile":
+                return t_profile(payload) + ambient_suffix
+            if kind == "schedule":
+                if "->" in payload:
+                    time_str, prof = payload.split("->", 1)
+                    return f"{time_str} → {t_profile(prof)}{ambient_suffix}"
+                return f"{t('logs.rule_schedule')} → {t_profile(payload)}{ambient_suffix}"
+            if kind == "sun":
+                ev_str, prof = payload.split("->", 1) if "->" in payload else (payload, "")
+                ev_label = t("logs.rule_sunrise") if ev_str == "sunrise" else t("logs.rule_sunset")
+                return f"{ev_label} → {t_profile(prof)}{ambient_suffix}" if prof else ev_label
+            if kind in ("custom", "game", "office"):
+                label = t(f"logs.rule_{kind}")
+                if "->" in payload:
+                    exe, prof = payload.split("->", 1)
+                    return f"{label} ({exe}) → {t_profile(prof)}{ambient_suffix}"
+                return f"{label} → {t_profile(payload)}{ambient_suffix}"
+            if kind == "revert":
+                return f"{t('logs.rule_revert')} → {t_profile(payload)}{ambient_suffix}"
+            if kind in ("locked", "app_aware", "current", "fallback"):
+                return f"{t(f'logs.rule_{kind}')} → {t_profile(payload)}{ambient_suffix}"
+        return text + ambient_suffix
+
+    def _format_change(self, entry):
+        parts = []
+        b = entry.get("brightness")
+        k = entry.get("colour_temp")
+        if b is not None:
+            parts.append(f"{t('displays.brightness')} {int(b)}%")
+        if k is not None:
+            parts.append(f"{t('displays.colour_temp')} {int(k)}K")
+        if parts:
+            return " · ".join(parts)
+        prof = entry.get("profile")
+        return t_profile(prof) if prof else "—"
+
+    def _format_status(self, entry):
+        status = str(entry.get("status", "success") or "success")
+        label = t(f"logs.status_{status}")
+        if label == f"logs.status_{status}":
+            label = status
+        detail = str(entry.get("detail", "") or "")
+        detail_map = {
+            "locked": "logs.detail_locked",
+            "game_paused": "logs.detail_game_paused",
+            "ddc_write_failed": "logs.detail_ddc_failed",
+            "ddc_not_ready": "logs.detail_ddc_not_ready",
+            "gamma_failed": "logs.detail_gamma_failed",
+            "debug": "logs.detail_debug",
+        }
+        if detail in detail_map:
+            return f"{label}（{t(detail_map[detail])}）"
+        if detail:
+            return f"{label} ({detail})"
+        return label
+
+    def _status_color(self, status):
+        dark = isDarkTheme()
+        if status == "failed":
+            return QColor("#FF6B6B") if dark else QColor("#C42B1C")
+        if status == "skipped":
+            return QColor("#F5B942") if dark else QColor("#9D5D00")
+        return QColor("#6CCB5F") if dark else QColor("#0F7B0F")
+
+    def refresh_logs(self):
+        try:
+            logger = activity_log.get_logger()
+            entries = logger.get_entries() if logger is not None else []
+            idx = self.filter_combo.currentIndex()
+            filt = self._FILTER_KEYS[idx] if 0 <= idx < len(self._FILTER_KEYS) else "all"
+            if filt != "all":
+                entries = [e for e in entries if e.get("status") == filt]
+
+            self.count_label.setText(t("logs.count", count=len(entries)))
+            has_rows = bool(entries)
+            self.table.setVisible(has_rows)
+            self.empty_label.setVisible(not has_rows)
+
+            self.table.setRowCount(len(entries))
+            for row, entry in enumerate(entries):
+                status = str(entry.get("status", "success") or "success")
+                values = (
+                    self._format_time(entry),
+                    self._format_source(entry.get("source")),
+                    self._format_rule(entry.get("rule")),
+                    self._format_change(entry),
+                    self._format_status(entry),
+                )
+                for col, text in enumerate(values):
+                    item = QTableWidgetItem(text)
+                    if col == 0:
+                        item.setTextAlignment(Qt.AlignCenter)
+                    elif col == 4:
+                        item.setTextAlignment(Qt.AlignCenter)
+                        item.setForeground(self._status_color(status))
+                    else:
+                        item.setTextAlignment(Qt.AlignVCenter | Qt.AlignLeft)
+                    self.table.setItem(row, col, item)
+        except RuntimeError:
+            pass
+
+    def _clear_logs(self):
+        logger = activity_log.get_logger()
+        if logger is not None:
+            logger.clear()
+        self.refresh_logs()
+        self.win.show_info(t("logs.cleared"))
+
+
 class SettingsWindow(FluentWindow):
     """Twinkle Tray style Windows 11 Fluent settings window."""
+
+    logEntryAdded = Signal()
 
     def __init__(self, config, profile_manager, hk=None, sm=None, app_detector=None):
         self._page_ani = None
         self._animating_widget = None
         super().__init__()
+        self.setAttribute(Qt.WA_DeleteOnClose, True)
         self.config = config
         self.pm = profile_manager
         self.hk = hk
@@ -1866,18 +2132,32 @@ class SettingsWindow(FluentWindow):
         self._app_detector = app_detector
         self._force_quit = False
         self._shown_once = False
+        self._logs_nav_item = None
 
         # Callbacks wired by main.py
         self._on_profiles_changed = None
         self._on_language_changed = None
         self._on_ambient_toggled = None
         self._on_quit_for_update = None
+        self._on_closed = None
+
+        self._log_refresh_timer = QTimer(self)
+        self._log_refresh_timer.setSingleShot(True)
+        self._log_refresh_timer.setInterval(200)
+        self._log_refresh_timer.timeout.connect(self._refresh_logs_if_visible)
+        self.logEntryAdded.connect(self._schedule_log_refresh)
+
+        self._log_listener = self._on_log_entry_from_worker
+        logger = activity_log.get_logger()
+        if logger is not None:
+            logger.add_listener(self._log_listener)
 
         self._init_window()
         self._build_pages()
         self.navigationInterface.expand(useAni=False)
         self._apply_unified_surface()
-        qconfig.themeChanged.connect(lambda _: QTimer.singleShot(0, self._apply_unified_surface))
+        self._theme_cb = lambda _: QTimer.singleShot(0, self._apply_unified_surface)
+        qconfig.themeChanged.connect(self._theme_cb)
 
     def _compute_adaptive_size(self):
         screen = QApplication.primaryScreen()
@@ -1944,6 +2224,7 @@ class SettingsWindow(FluentWindow):
                 "apps_page",
                 "hotkeys_page",
                 "about_page",
+                "logs_page",
             ):
                 page = getattr(self, attr, None)
                 if page is not None:
@@ -1995,6 +2276,7 @@ class SettingsWindow(FluentWindow):
         self.apps_page = _AppsPage(self)
         self.hotkeys_page = _HotkeysPage(self)
         self.about_page = _AboutPage(self)
+        self.logs_page = _LogsPage(self)
 
         nav_specs = [
             (self.general_page, FIF.SETTING, t("settings.tabs.general"), NavigationItemPosition.TOP),
@@ -2004,11 +2286,44 @@ class SettingsWindow(FluentWindow):
             (self.apps_page, FIF.APPLICATION, t("settings.tabs.apps"), NavigationItemPosition.TOP),
             (self.hotkeys_page, KEYBOARD_ICON, t("settings.tabs.hotkeys"), NavigationItemPosition.TOP),
             (self.about_page, FIF.INFO, t("settings.tabs.about"), NavigationItemPosition.BOTTOM),
+            (self.logs_page, FIF.DOCUMENT, t("settings.tabs.logs"), NavigationItemPosition.BOTTOM),
         ]
         for page, icon, label, pos in nav_specs:
             item = self.addSubInterface(page, icon, label, position=pos, isTransparent=True)
             item.setExpanded = lambda *a, **kw: None
             item.setToolTip("")
+            if page is self.logs_page:
+                self._logs_nav_item = item
+                item.setVisible(bool(self.config.get("logging_enabled", False)))
+
+    def _on_log_entry_from_worker(self, _entry):
+        try:
+            self.logEntryAdded.emit()
+        except RuntimeError:
+            pass
+
+    def _schedule_log_refresh(self):
+        try:
+            if not self._log_refresh_timer.isActive():
+                self._log_refresh_timer.start()
+        except RuntimeError:
+            pass
+
+    def _refresh_logs_if_visible(self):
+        try:
+            if self.isVisible() and self.stackedWidget.currentWidget() is self.logs_page:
+                self.logs_page.refresh_logs()
+        except RuntimeError:
+            pass
+
+    def set_logs_tab_visible(self, visible):
+        visible = bool(visible)
+        if self._logs_nav_item is not None:
+            self._logs_nav_item.setVisible(visible)
+        if visible:
+            self.logs_page.refresh_logs()
+        elif self.stackedWidget.currentWidget() is self.logs_page:
+            self.switchTo(self.about_page)
 
     def switchTo(self, interface: QWidget):
         """Switch tab immediately, reset scroll position, and play a subtle downward entrance slide."""
@@ -2044,13 +2359,18 @@ class SettingsWindow(FluentWindow):
             QTimer.singleShot(60, lambda: self.displays_page.refresh_displays_async(force=False))
         elif interface is self.profiles_page:
             self.profiles_page.update_apply_button_state()
+        elif interface is self.logs_page:
+            self.logs_page.refresh_logs()
 
     def refresh_displays_if_visible(self):
         """Always update cached status text; poll hardware only when Displays page is visible."""
-        self.displays_page.update_quick_state()
-        self.profiles_page.update_apply_button_state()
-        if self.isVisible() and self.stackedWidget.currentWidget() is self.displays_page:
-            self.displays_page.refresh_displays_async(force=False)
+        try:
+            self.displays_page.update_quick_state()
+            self.profiles_page.update_apply_button_state()
+            if self.isVisible() and self.stackedWidget.currentWidget() is self.displays_page:
+                self.displays_page.refresh_displays_async(force=False)
+        except RuntimeError:
+            pass
 
     def _profile_display_names(self):
         return [t_profile(n) for n in self.pm.get_profile_names()]
@@ -2070,13 +2390,19 @@ class SettingsWindow(FluentWindow):
         self._apply_unified_surface()
 
     def sync_ambient_hints(self, enabled):
-        self.displays_page.set_ambient_hint_visible(enabled)
-        self.profiles_page.set_ambient_hint_visible(enabled)
+        try:
+            self.displays_page.set_ambient_hint_visible(enabled)
+            self.profiles_page.set_ambient_hint_visible(enabled)
+        except RuntimeError:
+            pass
 
     def sync_ambient_switch(self, enabled):
-        self.general_page.ambient_card.setChecked(enabled)
-        self.sync_ambient_hints(enabled)
-        self.refresh_displays_if_visible()
+        try:
+            self.general_page.ambient_card.setChecked(enabled)
+            self.sync_ambient_hints(enabled)
+            self.refresh_displays_if_visible()
+        except RuntimeError:
+            pass
 
     def disable_ambient_from_manual_colour(self):
         if not self.config.get("ambient_mode", False):
@@ -2130,9 +2456,40 @@ class SettingsWindow(FluentWindow):
         self.refresh_displays_if_visible()
 
     def closeEvent(self, event):
-        """Hide to tray instead of destroying — prevents black window flash on close."""
-        if self._force_quit:
-            event.accept()
-        else:
-            self.hide()
-            event.ignore()
+        """Flush pending saves, release signals/listeners, and destroy the window to free memory."""
+        try:
+            if hasattr(self, "profiles_page") and self.profiles_page._autosave_timer.isActive():
+                self.profiles_page._autosave_timer.stop()
+                self.profiles_page._persist_current_profile(apply_if_active=False)
+        except RuntimeError:
+            pass
+        try:
+            if hasattr(self, "displays_page") and self.displays_page._transition_timer.isActive():
+                self.displays_page._transition_timer.stop()
+                self.config.set("transition_ms", self.displays_page.transition_card.value())
+        except RuntimeError:
+            pass
+
+        self._stop_page_animation()
+        try:
+            self._log_refresh_timer.stop()
+        except RuntimeError:
+            pass
+        try:
+            qconfig.themeChanged.disconnect(self._theme_cb)
+        except (RuntimeError, TypeError):
+            pass
+
+        logger = activity_log.get_logger()
+        if logger is not None:
+            logger.remove_listener(self._log_listener)
+
+        self.hide()
+        cb = self._on_closed
+        self._on_closed = None
+        if cb is not None:
+            try:
+                cb(self)
+            except Exception:
+                pass
+        event.accept()

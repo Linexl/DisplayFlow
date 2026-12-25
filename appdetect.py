@@ -483,7 +483,7 @@ class AppDetector:
                     self._active_app_pid = self._get_foreground_pid()
                     self._active_priority = prio_now
                     if self.pm.get_active() != profile_now:
-                        self._app_switch(profile_now, priority=prio_now)
+                        self._app_switch(profile_now, priority=prio_now, exe_path=exe_now)
                     if was_high_prio and self._active_priority < 2 and self.on_high_priority_exit:
                         try:
                             self.on_high_priority_exit(None)
@@ -498,7 +498,7 @@ class AppDetector:
                         except Exception:
                             pass
                     elif revert_to is not None:
-                        self._app_switch(revert_to, priority=0)
+                        self._app_switch(revert_to, priority=0, exe_path=None)
                 continue
 
             exe_path = get_foreground_exe()
@@ -515,7 +515,7 @@ class AppDetector:
                     self._active_app_pid = fg_pid
                     self._active_priority = prio
                     if self.pm.get_active() != target_profile:
-                        self._app_switch(target_profile, priority=prio)
+                        self._app_switch(target_profile, priority=prio, exe_path=exe_path)
                 continue
 
             # No tracked app active — latch onto any matched foreground app
@@ -525,7 +525,7 @@ class AppDetector:
                 self._active_app_exe = exe_path
                 self._active_app_pid = fg_pid
                 self._active_priority = prio
-                self._app_switch(target_profile, priority=prio)
+                self._app_switch(target_profile, priority=prio, exe_path=exe_path)
 
     def _get_foreground_pid(self):
         """Get PID of the foreground window process."""
@@ -536,12 +536,13 @@ class AppDetector:
         _user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
         return pid.value if pid.value else None
 
-    def _app_switch(self, profile_name, priority=0):
+    def _app_switch(self, profile_name, priority=0, exe_path=None):
         """Switch profile for app detection — bypasses lock without setting lock.
         Games and custom rules (priority >= 2) apply full colour temp and pause ambient."""
         profile = self.pm.config.get_profile(profile_name)
         if profile is None:
             return
+        import activity_log
         import display
         brightness = profile.get("brightness", 70)
         colour_temp = profile.get("colour_temp", 6500)
@@ -553,6 +554,26 @@ class AppDetector:
 
         apply_colour = (priority >= 2) or (not bool(self.pm.config.get("ambient_mode", False)))
         ok = display.apply_profile(brightness, colour_temp, transition_ms, apply_colour=apply_colour)
+        exe_name = os.path.basename(exe_path) if exe_path else ""
+        if priority == 3:
+            rule_str = f"custom:{exe_name}->{profile_name}"
+        elif priority == 2:
+            rule_str = f"game:{exe_name}->{profile_name}"
+        elif priority == 1:
+            rule_str = f"office:{exe_name}->{profile_name}"
+        else:
+            rule_str = f"revert:{profile_name}"
+        logged_colour = colour_temp if apply_colour else int(display.get_colour_temperature())
+        detail = "debug" if display.is_debug_mode() else ("" if ok else "ddc_write_failed")
+        activity_log.log_event(
+            source="app_aware",
+            rule=rule_str,
+            profile=profile_name,
+            brightness=brightness,
+            colour_temp=logged_colour,
+            status="success" if ok else "failed",
+            detail=detail,
+        )
         if not ok and self.on_apply_failed:
             try:
                 self.on_apply_failed()

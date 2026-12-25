@@ -43,6 +43,7 @@ from qfluentwidgets import (
     isDarkTheme,
     qconfig,
 )
+import activity_log
 import display
 from hotkeys import format_hotkey_display
 from i18n import t, t_profile
@@ -803,7 +804,7 @@ class TrayFlyout(QWidget):
         self._ambient_btn.set_active(False)
         self._ct_ambient_hint.setVisible(False)
         self._update_tooltips()
-        run_async(lambda: self.pm.switch(name, force=True))
+        run_async(lambda: self.pm.switch(name, force=True, source="flyout", rule=f"profile:{name}"))
 
     def _on_ambient_clicked(self):
         enable = not bool(self.config.get("ambient_mode", False))
@@ -827,6 +828,18 @@ class TrayFlyout(QWidget):
         def do_dim():
             dimmed = display.toggle_quick_dim()
             info = display.get_monitor_info()
+            res_b = (
+                info.get("brightness")
+                if info and info.get("brightness") is not None
+                else (display.QUICK_DIM_LEVEL if dimmed else None)
+            )
+            activity_log.log_event(
+                source="quick_dim",
+                rule="dim:on" if dimmed else "dim:off",
+                brightness=res_b,
+                status="success",
+                detail="debug" if display.is_debug_mode() else "",
+            )
             return dimmed, info
 
         def on_done(payload):

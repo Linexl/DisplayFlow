@@ -5,6 +5,7 @@ Keeps all DDC/CI, WMI, hotkey reload, and network calls off the Qt UI thread.
 
 import threading
 from PySide6.QtCore import QObject, QRunnable, QThreadPool, QTimer, Signal
+import activity_log
 import display
 
 
@@ -113,9 +114,11 @@ class HardwareDispatcher(QObject):
 
         def execute():
             if b_val is not None:
-                display.set_brightness(b_val)
+                ok_b = display.set_brightness(b_val)
+                activity_log.log_slider("brightness", b_val, ok=bool(ok_b))
             if c_val is not None:
-                display.set_colour_temperature(c_val)
+                ok_c = display.set_colour_temperature(c_val)
+                activity_log.log_slider("colour_temp", c_val, ok=bool(ok_c))
 
         def on_done(_=None):
             with self._lock:

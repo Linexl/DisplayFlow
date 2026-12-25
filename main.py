@@ -7,6 +7,7 @@ settings window, hotkeys, scheduler, app detection, watchdog, and debug mode.
 import argparse
 import atexit
 import ctypes
+import gc
 import sys
 import threading
 from pathlib import Path
@@ -20,9 +21,11 @@ sys.path.insert(0, str(Path(__file__).parent))
 from PySide6.QtCore import Qt, QTimer
 from PySide6.QtWidgets import QApplication
 
+import activity_log
 import autostart
 import display
 import i18n
+from activity_log import ActivityLogger
 from appdetect import AppDetector
 from config import Config
 from hotkeys import HotkeyManager
@@ -114,6 +117,8 @@ def main():
     # 1. Load config & language ("auto" resolves to OS system language on startup)
     config = Config()
     i18n.load_language(config.get("language", "auto"))
+    logger = ActivityLogger(config)
+    activity_log.set_logger(logger)
 
     # 2. Enable debug mode ONLY when launched with --debug / --dry-run CLI flag
     display.set_debug_mode(bool(args.debug))
@@ -146,6 +151,11 @@ def main():
 
     settings_holder = {"win": None}
 
+    def on_settings_closed(closed_win):
+        if settings_holder["win"] is closed_win:
+            settings_holder["win"] = None
+            QTimer.singleShot(250, gc.collect)
+
     def ensure_settings_window():
         win = settings_holder["win"]
         if win is None:
@@ -171,6 +181,7 @@ def main():
         appdet.stop()
         hk.stop()
         sm.stop()
+        logger.stop()
         display.reset_colour_temperature()
         app.quit()
 
@@ -201,6 +212,7 @@ def main():
             tray.lock_changed_signal.emit(False) if en else None,
         )
         new_win._on_quit_for_update = quit_app
+        new_win._on_closed = on_settings_closed
         settings_holder["win"] = new_win
 
         if old_win is not None:
@@ -213,10 +225,10 @@ def main():
             new_win.activateWindow()
             if lang_toast:
                 new_win.show_info(lang_toast)
-            # Hide and defer destruction of old window (zero flash)
+            # Close old window cleanly (WA_DeleteOnClose destroys it after hiding)
             old_win._force_quit = True
             old_win.hide()
-            old_win.deleteLater()
+            old_win.close()
         return new_win
 
     def on_language_changed(lang_name):
@@ -357,6 +369,7 @@ def main():
     appdet.stop()
     hk.stop()
     sm.stop()
+    logger.stop()
     display.reset_colour_temperature()
     sys.exit(exit_code)
 

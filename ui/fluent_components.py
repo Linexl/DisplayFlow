@@ -166,12 +166,25 @@ def safe_icon(name, fallback=FIF.SETTING):
     return getattr(FIF, name, fallback)
 
 
+def _bind_theme_changed(widget, callback):
+    """Connect callback to qconfig.themeChanged and auto-disconnect on widget destruction."""
+    qconfig.themeChanged.connect(callback)
+
+    def _cleanup(*_):
+        try:
+            qconfig.themeChanged.disconnect(callback)
+        except (RuntimeError, TypeError):
+            pass
+
+    widget.destroyed.connect(_cleanup)
+
+
 def make_divider(parent=None):
     """Create a subtle hairline divider matching WinUI 3 cards."""
     line = QFrame(parent)
     line.setFixedHeight(1)
     _apply_divider_style(line)
-    qconfig.themeChanged.connect(lambda _: _apply_divider_style(line))
+    _bind_theme_changed(line, lambda _: _apply_divider_style(line))
     return line
 
 
@@ -371,7 +384,7 @@ class ExpandableRowCard(CardWidget):
         h_layout.addLayout(text_col, 1)
 
         self._chevron = TransparentToolButton(
-            safe_icon("CHEVRON_DOWN_MED", FIF.ARROW_DOWN),
+            FIF.UP if expanded else FIF.DOWN,
             self._header,
         )
         self._chevron.setFixedSize(28, 28)
@@ -400,9 +413,7 @@ class ExpandableRowCard(CardWidget):
         self._expanded = bool(expanded)
         self._divider.setVisible(self._expanded)
         self.body_widget.setVisible(self._expanded)
-        icon_name = "CHEVRON_UP_MED" if self._expanded else "CHEVRON_DOWN_MED"
-        fallback = FIF.CARE_UP_SOLID if hasattr(FIF, "CARE_UP_SOLID") else FIF.SETTING
-        self._chevron.setIcon(safe_icon(icon_name, fallback))
+        self._chevron.setIcon(FIF.UP if self._expanded else FIF.DOWN)
 
 
 class DebugBanner(QFrame):
@@ -424,7 +435,7 @@ class DebugBanner(QFrame):
         layout.addWidget(self.label, 1)
 
         self._apply_style()
-        qconfig.themeChanged.connect(lambda _: self._apply_style())
+        _bind_theme_changed(self, lambda _: self._apply_style())
 
     def _apply_style(self):
         try:
