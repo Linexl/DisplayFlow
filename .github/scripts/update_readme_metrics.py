@@ -1,9 +1,13 @@
-"""Measure DisplayFlow idle tray memory and update README metrics markers."""
+"""Measure DisplayFlow idle tray memory (Task Manager Private Working Set)
+and update README metrics markers."""
 
 import argparse
+import ctypes
+import ctypes.wintypes as wt
 import os
 import re
 import subprocess
+import sys
 import tempfile
 import time
 from pathlib import Path
@@ -13,9 +17,79 @@ _ZH_RE = re.compile(r"(<!-- METRICS_ZH_START -->)(.*?)(<!-- METRICS_ZH_END -->)"
 _EN_RE = re.compile(r"(<!-- METRICS_EN_START -->)(.*?)(<!-- METRICS_EN_END -->)", re.S)
 
 
+class _PROCESS_MEMORY_COUNTERS_EX2(ctypes.Structure):
+    _fields_ = [
+        ("cb", wt.DWORD),
+        ("PageFaultCount", wt.DWORD),
+        ("PeakWorkingSetSize", ctypes.c_size_t),
+        ("WorkingSetSize", ctypes.c_size_t),
+        ("QuotaPeakPagedPoolUsage", ctypes.c_size_t),
+        ("QuotaPagedPoolUsage", ctypes.c_size_t),
+        ("QuotaPeakNonPagedPoolUsage", ctypes.c_size_t),
+        ("QuotaNonPagedPoolUsage", ctypes.c_size_t),
+        ("PagefileUsage", ctypes.c_size_t),
+        ("PeakPagefileUsage", ctypes.c_size_t),
+        ("PrivateUsage", ctypes.c_size_t),
+        ("PrivateWorkingSetSize", ctypes.c_size_t),
+        ("SharedCommitUsage", ctypes.c_uint64),
+    ]
+
+
+def _get_private_working_set_bytes(pid: int):
+    """Query Windows Task Manager 'Memory' column (PrivateWorkingSetSize) via EX2."""
+    if sys.platform != "win32":
+        return None
+    try:
+        k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        k32.OpenProcess.argtypes = [wt.DWORD, wt.BOOL, wt.DWORD]
+        k32.OpenProcess.restype = wt.HANDLE
+        k32.CloseHandle.argtypes = [wt.HANDLE]
+        k32.CloseHandle.restype = wt.BOOL
+        k32.K32GetProcessMemoryInfo.argtypes = [
+            wt.HANDLE,
+            ctypes.POINTER(_PROCESS_MEMORY_COUNTERS_EX2),
+            wt.DWORD,
+        ]
+        k32.K32GetProcessMemoryInfo.restype = wt.BOOL
+
+        # PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_VM_READ
+        handle = k32.OpenProcess(0x1000 | 0x0010, False, int(pid))
+        if not handle:
+            handle = k32.OpenProcess(0x1000, False, int(pid))
+        if not handle:
+            return None
+        try:
+            pmc = _PROCESS_MEMORY_COUNTERS_EX2()
+            pmc.cb = ctypes.sizeof(pmc)
+            if k32.K32GetProcessMemoryInfo(handle, ctypes.byref(pmc), pmc.cb):
+                return int(pmc.PrivateWorkingSetSize)
+            return None
+        finally:
+            k32.CloseHandle(handle)
+    except Exception:
+        return None
+
+
+def _sample_process_bytes(proc):
+    """Return (bytes, method_label) preferring Task Manager PrivateWorkingSetSize."""
+    pws = _get_private_working_set_bytes(proc.pid)
+    if pws is not None and pws > 0:
+        return pws, "EX2"
+    try:
+        if hasattr(proc, "memory_full_info"):
+            return int(proc.memory_full_info().uss), "uss"
+    except Exception:
+        pass
+    mi = proc.memory_info()
+    priv = getattr(mi, "private", None)
+    if priv is not None and priv > 0:
+        return int(priv), "private"
+    return int(mi.rss), "rss"
+
+
 def measure_exe(exe_path: str, wait_s: float = 5.0) -> int:
     """Launch frozen exe in debug mode with isolated APPDATA, assert it stays alive,
-    and return total idle memory usage in MB (USS preferred, RSS fallback)."""
+    and return total idle memory usage in MB (Task Manager PrivateWorkingSetSize)."""
     import psutil
 
     target = Path(exe_path).resolve()
@@ -40,18 +114,22 @@ def measure_exe(exe_path: str, wait_s: float = 5.0) -> int:
             root = psutil.Process(proc.pid)
             procs = [root] + root.children(recursive=True)
             total_bytes = 0
+            total_rss = 0
+            methods = set()
             for p in procs:
                 try:
-                    if hasattr(p, "memory_full_info"):
-                        total_bytes += p.memory_full_info().uss
-                    else:
-                        total_bytes += p.memory_info().rss
+                    val, method = _sample_process_bytes(p)
+                    rss = int(p.memory_info().rss)
+                    total_bytes += val
+                    total_rss += rss
+                    methods.add(method)
                 except Exception:
-                    try:
-                        total_bytes += p.memory_info().rss
-                    except Exception:
-                        pass
+                    pass
             mem_mb = max(1, round(total_bytes / (1024 * 1024)))
+            rss_mb = round(total_rss / (1024 * 1024), 1)
+            print(
+                f"Measured idle memory: PrivateWS={mem_mb} MB (method={','.join(sorted(methods))}), RSS={rss_mb} MB"
+            )
             return mem_mb
         finally:
             try:
