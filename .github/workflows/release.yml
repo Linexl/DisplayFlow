@@ -1,0 +1,164 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag, e.g. v2.0.0 (leave blank to use v<CURRENT_VERSION>)"
+        required: false
+        type: string
+        default: ""
+      whats_new_zh:
+        description: "Optional Chinese What's New (use \\n for multiple lines; leave blank to omit)"
+        required: false
+        type: string
+        default: ""
+      whats_new_en:
+        description: "Optional English What's New (use \\n for multiple lines; leave blank to omit)"
+        required: false
+        type: string
+        default: ""
+      prerelease:
+        description: "Mark as pre-release"
+        required: false
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+
+jobs:
+  build-and-release:
+    name: Build Windows Installer & Portable
+    runs-on: windows-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: "pip"
+
+      - name: Resolve and validate version tag
+        id: meta
+        shell: pwsh
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          REF_NAME: ${{ github.ref_name }}
+          INPUT_TAG: ${{ inputs.tag }}
+        run: |
+          $currentVersion = python -c "import updater; print(updater.CURRENT_VERSION)"
+          $currentVersion = $currentVersion.Trim()
+
+          if ($env:EVENT_NAME -eq "push") {
+            $tag = $env:REF_NAME.Trim()
+          } elseif (-not [string]::IsNullOrWhiteSpace($env:INPUT_TAG)) {
+            $tag = $env:INPUT_TAG.Trim()
+          } else {
+            $tag = "v$currentVersion"
+          }
+
+          $tagVersion = $tag.TrimStart("v")
+          if ($tagVersion -ne $currentVersion) {
+            Write-Error "Version mismatch: tag '$tag' ($tagVersion) != updater.CURRENT_VERSION ($currentVersion). Update updater.py before releasing."
+            exit 1
+          }
+
+          "tag=$tag" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          "version=$currentVersion" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          Write-Host "Validated release tag: $tag (version $currentVersion)"
+
+      - name: Install dependencies
+        shell: pwsh
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt pyinstaller
+
+      - name: Compile sanity check
+        shell: pwsh
+        run: |
+          python -m py_compile main.py config.py display.py hotkeys.py i18n.py power_monitor.py profiles.py scheduler.py tray.py appdetect.py autostart.py updater.py
+
+      - name: Build executable with PyInstaller
+        shell: pwsh
+        run: |
+          pyinstaller --noconfirm --clean --windowed `
+            --name "DisplayFlow" `
+            --icon "assets/icon.ico" `
+            --add-data "assets;assets" `
+            --add-data "lang;lang" `
+            --collect-all qfluentwidgets `
+            --collect-submodules screen_brightness_control `
+            --hidden-import vdf `
+            --hidden-import astral `
+            --hidden-import astral.sun `
+            --hidden-import PySide6.QtSvg `
+            main.py
+
+      - name: Package portable archive
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path "release_assets" | Out-Null
+          Compress-Archive -Path "dist\DisplayFlow\*" -DestinationPath "release_assets\DisplayFlow_Portable.zip" -Force
+
+      - name: Build Windows installer with Inno Setup
+        shell: pwsh
+        env:
+          APP_VERSION: ${{ steps.meta.outputs.version }}
+        run: |
+          $iscc = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $iscc)) {
+            $cmd = Get-Command ISCC.exe -ErrorAction SilentlyContinue
+            if ($cmd) {
+              $iscc = $cmd.Source
+            } else {
+              Write-Host "Inno Setup not found; installing via Chocolatey..."
+              choco install innosetup -y --no-progress
+              $iscc = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
+            }
+          }
+
+          $innoDir = Split-Path -Parent $iscc
+          $zhIsl = Join-Path $innoDir "Languages\ChineseSimplified.isl"
+          if (-not (Test-Path $zhIsl)) {
+            try {
+              Invoke-WebRequest -Uri "https://raw.githubusercontent.com/jrsoftware/issrc/main/Files/Languages/Unofficial/ChineseSimplified.isl" -OutFile $zhIsl -TimeoutSec 20
+              Write-Host "Downloaded ChineseSimplified.isl"
+            } catch {
+              Write-Host "Skipping ChineseSimplified.isl download: $_"
+            }
+          }
+
+          & $iscc "/DMyAppVersion=$env:APP_VERSION" installer.iss
+          if ($LASTEXITCODE -ne 0) {
+            exit $LASTEXITCODE
+          }
+          Copy-Item -Path "installer_output\DisplayFlow_Setup.exe" -Destination "release_assets\DisplayFlow_Setup.exe" -Force
+
+      - name: Generate bilingual release notes
+        shell: pwsh
+        env:
+          TAG_NAME: ${{ steps.meta.outputs.tag }}
+          WHATS_NEW_ZH: ${{ inputs.whats_new_zh }}
+          WHATS_NEW_EN: ${{ inputs.whats_new_en }}
+        run: |
+          python .github/scripts/build_release_notes.py --output release_notes.md
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.meta.outputs.tag }}
+          name: DisplayFlow ${{ steps.meta.outputs.tag }}
+          body_path: release_notes.md
+          prerelease: ${{ inputs.prerelease == true }}
+          files: |
+            release_assets/DisplayFlow_Setup.exe
+            release_assets/DisplayFlow_Portable.zip
