@@ -6,7 +6,7 @@
   <img src="https://img.shields.io/badge/Python-3.10%2B-blue" alt="Python">
   <img src="https://img.shields.io/badge/Platform-Windows%2010%2F11-blue" alt="Platform">
   <img src="https://img.shields.io/badge/UI-PySide6%20Fluent-0078D4" alt="PySide6 Fluent">
-  <img src="https://img.shields.io/badge/Version-2.0.1-informational" alt="Version">
+  <img src="https://img.shields.io/badge/Version-2.0.2-informational" alt="Version">
   <img src="https://img.shields.io/badge/License-MIT-green" alt="License">
 </p>
 

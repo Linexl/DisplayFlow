@@ -158,7 +158,146 @@ def reset_colour_temperature():
 # Brightness via screen_brightness_control (laptop + DDC/CI)
 # ============================================================
 
+_QDC_ONLY_ACTIVE_PATHS = 0x00000002
+_DISPLAYCONFIG_DEVICE_INFO_GET_TARGET_NAME = 2
+_ERROR_INSUFFICIENT_BUFFER = 122
+
+
+class _LUID(ctypes.Structure):
+    _fields_ = [("LowPart", ctypes.wintypes.DWORD), ("HighPart", ctypes.wintypes.LONG)]
+
+
+class _DISPLAYCONFIG_PATH_SOURCE_INFO(ctypes.Structure):
+    _fields_ = [
+        ("adapterId", _LUID),
+        ("id", ctypes.c_uint32),
+        ("modeInfoIdx", ctypes.c_uint32),
+        ("statusFlags", ctypes.c_uint32),
+    ]
+
+
+class _DISPLAYCONFIG_RATIONAL(ctypes.Structure):
+    _fields_ = [("Numerator", ctypes.c_uint32), ("Denominator", ctypes.c_uint32)]
+
+
+class _DISPLAYCONFIG_PATH_TARGET_INFO(ctypes.Structure):
+    _fields_ = [
+        ("adapterId", _LUID),
+        ("id", ctypes.c_uint32),
+        ("modeInfoIdx", ctypes.c_uint32),
+        ("outputTechnology", ctypes.c_uint32),
+        ("rotation", ctypes.c_uint32),
+        ("scaling", ctypes.c_uint32),
+        ("refreshRate", _DISPLAYCONFIG_RATIONAL),
+        ("scanLineOrdering", ctypes.c_uint32),
+        ("targetAvailable", ctypes.wintypes.BOOL),
+        ("statusFlags", ctypes.c_uint32),
+    ]
+
+
+class _DISPLAYCONFIG_PATH_INFO(ctypes.Structure):
+    _fields_ = [
+        ("sourceInfo", _DISPLAYCONFIG_PATH_SOURCE_INFO),
+        ("targetInfo", _DISPLAYCONFIG_PATH_TARGET_INFO),
+        ("flags", ctypes.c_uint32),
+    ]
+
+
+class _DISPLAYCONFIG_MODE_INFO(ctypes.Structure):
+    _fields_ = [
+        ("infoType", ctypes.c_uint32),
+        ("id", ctypes.c_uint32),
+        ("adapterId", _LUID),
+        ("padding", ctypes.c_byte * 48),
+    ]
+
+
+class _DISPLAYCONFIG_DEVICE_INFO_HEADER(ctypes.Structure):
+    _fields_ = [
+        ("type", ctypes.c_int32),
+        ("size", ctypes.c_uint32),
+        ("adapterId", _LUID),
+        ("id", ctypes.c_uint32),
+    ]
+
+
+class _DISPLAYCONFIG_TARGET_DEVICE_NAME(ctypes.Structure):
+    _fields_ = [
+        ("header", _DISPLAYCONFIG_DEVICE_INFO_HEADER),
+        ("flags", ctypes.c_uint32),
+        ("outputTechnology", ctypes.c_uint32),
+        ("edidManufactureId", ctypes.c_uint16),
+        ("edidProductCodeId", ctypes.c_uint16),
+        ("connectorInstance", ctypes.c_uint32),
+        ("monitorFriendlyDeviceName", ctypes.c_wchar * 64),
+        ("monitorDevicePath", ctypes.c_wchar * 128),
+    ]
+
+
+def _sanitize_monitor_name(name):
+    """Strip buggy 'None ' prefix emitted by screen_brightness_control for unknown vendor IDs."""
+    text = str(name or "").strip()
+    if text.lower().startswith("none "):
+        text = text[5:].strip()
+    elif text.lower() == "none":
+        text = ""
+    return text or "Display"
+
+
+def _get_windows_display_names():
+    """Read real friendly monitor names from Windows DisplayConfig (same source as Display Settings)."""
+    try:
+        user32 = ctypes.WinDLL("user32", use_last_error=True)
+        for _ in range(2):
+            num_paths = ctypes.c_uint32()
+            num_modes = ctypes.c_uint32()
+            res = user32.GetDisplayConfigBufferSizes(
+                _QDC_ONLY_ACTIVE_PATHS,
+                ctypes.byref(num_paths),
+                ctypes.byref(num_modes),
+            )
+            if res != 0 or num_paths.value == 0:
+                return []
+            paths = (_DISPLAYCONFIG_PATH_INFO * num_paths.value)()
+            modes = (_DISPLAYCONFIG_MODE_INFO * num_modes.value)()
+            res = user32.QueryDisplayConfig(
+                _QDC_ONLY_ACTIVE_PATHS,
+                ctypes.byref(num_paths),
+                paths,
+                ctypes.byref(num_modes),
+                modes,
+                None,
+            )
+            if res == _ERROR_INSUFFICIENT_BUFFER:
+                continue
+            if res != 0:
+                return []
+
+            seen = set()
+            names = []
+            for i in range(num_paths.value):
+                t = paths[i].targetInfo
+                key = (t.adapterId.LowPart, t.adapterId.HighPart, t.id)
+                if key in seen:
+                    continue
+                seen.add(key)
+                info = _DISPLAYCONFIG_TARGET_DEVICE_NAME()
+                info.header.type = _DISPLAYCONFIG_DEVICE_INFO_GET_TARGET_NAME
+                info.header.size = ctypes.sizeof(info)
+                info.header.adapterId = t.adapterId
+                info.header.id = t.id
+                if user32.DisplayConfigGetDeviceInfo(ctypes.byref(info)) == 0:
+                    friendly = info.monitorFriendlyDeviceName.strip()
+                    if friendly:
+                        names.append(friendly)
+            return names
+    except Exception:
+        return []
+    return []
+
+
 _cached_displays = None
+_cached_display_names = None
 _cached_brightness = None
 _monitor_lock = threading.Lock()
 
@@ -177,11 +316,26 @@ def _get_displays():
         return _cached_displays
 
 
+def _get_friendly_display_names():
+    """Return cached user-facing monitor names via Windows DisplayConfig (fallback: sanitized sbc names)."""
+    global _cached_display_names
+    with _monitor_lock:
+        if _cached_display_names is not None:
+            return _cached_display_names
+    names = _get_windows_display_names()
+    if not names:
+        displays = _get_displays()
+        names = [_sanitize_monitor_name(d) for d in displays]
+    with _monitor_lock:
+        _cached_display_names = names
+        return _cached_display_names
+
+
 def get_display_names():
     """Return list of all detected display names."""
     if is_debug_mode():
         return [_mock_monitor_name]
-    return list(_get_displays())
+    return list(_get_friendly_display_names())
 
 
 def get_primary_display_name():
@@ -203,11 +357,14 @@ def get_monitor_info():
     displays = _get_displays()
     if not displays:
         return None
+    friendly = _get_friendly_display_names()
+    if not friendly:
+        friendly = [_sanitize_monitor_name(d) for d in displays]
     try:
         b = get_brightness()
     except Exception:
         b = None
-    return {"name": displays[0], "names": list(displays), "brightness": b}
+    return {"name": friendly[0], "names": list(friendly), "brightness": b}
 
 
 def get_cached_monitor_info():
@@ -222,19 +379,25 @@ def get_cached_monitor_info():
     with _monitor_lock:
         if not _cached_displays:
             return None
+        names = (
+            list(_cached_display_names)
+            if _cached_display_names
+            else [_sanitize_monitor_name(d) for d in _cached_displays]
+        )
         return {
-            "name": _cached_displays[0],
-            "names": list(_cached_displays),
+            "name": names[0],
+            "names": names,
             "brightness": _cached_brightness,
         }
 
 
 def refresh_monitors():
     """Clear cached display list (unless in debug mode) and return fresh info."""
-    global _cached_displays, _cached_brightness
+    global _cached_displays, _cached_display_names, _cached_brightness
     if not is_debug_mode():
         with _monitor_lock:
             _cached_displays = None
+            _cached_display_names = None
             _cached_brightness = None
     return get_monitor_info()
 
