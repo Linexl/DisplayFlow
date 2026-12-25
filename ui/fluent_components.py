@@ -515,7 +515,13 @@ class _HotkeyCaptureDialog(MessageBoxBase):
             if Qt.Key_F1 <= key <= Qt.Key_F24:
                 key_name = f"f{key - Qt.Key_F1 + 1}"
             else:
-                key_name = QKeySequence(key).toString().lower()
+                vk = event.nativeVirtualKey()
+                if 0x30 <= vk <= 0x39:
+                    key_name = chr(vk)
+                elif 0x41 <= vk <= 0x5A:
+                    key_name = chr(vk).lower()
+                else:
+                    key_name = QKeySequence(key).toString().lower()
 
         if key_name:
             parts.append(key_name)
@@ -525,7 +531,7 @@ class _HotkeyCaptureDialog(MessageBoxBase):
 
 
 class HotkeyEditWidget(QWidget):
-    """Single clickable keycap button displaying UPPERCASE shortcut.
+    """Single clickable keycap button displaying Title Case shortcut.
     Click to open capture dialog (press Delete inside to unbind)."""
 
     hotkeyChanged = Signal(str)

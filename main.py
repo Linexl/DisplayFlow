@@ -26,6 +26,7 @@ import i18n
 from appdetect import AppDetector
 from config import Config
 from hotkeys import HotkeyManager
+from power_monitor import DisplayStateReconciler, PowerEventMonitor
 from profiles import ProfileManager
 from scheduler import ScheduleManager
 from tray import TrayApp, get_app_icon_path, render_app_icon
@@ -36,8 +37,8 @@ from ui.workers import HardwareDispatcher, run_async
 from updater import check_for_update
 
 
-def _run_watchdog(pm, stop_event):
-    """Watchdog thread: re-applies profile if gamma ramp is reset (e.g., monitor wake)."""
+def _run_watchdog(reconciler, stop_event):
+    """Watchdog thread: triggers state reconciliation if gamma ramp is reset."""
     while not stop_event.is_set():
         stop_event.wait(10)
         if stop_event.is_set():
@@ -45,11 +46,7 @@ def _run_watchdog(pm, stop_event):
         if display.is_debug_mode():
             continue
         if not display.check_gamma_ramp_intact():
-            active = pm.get_active()
-            profile = pm.config.get_profile(active)
-            if profile:
-                display.set_colour_temperature(profile.get("colour_temp", 6500))
-                display.set_brightness(profile.get("brightness", 70))
+            reconciler.schedule_reconcile(reason="gamma_watchdog", initial_delay_s=0.0)
 
 
 def _parse_args(argv):
@@ -141,6 +138,8 @@ def main():
             win.close()
 
         watchdog_stop.set()
+        power_monitor.stop()
+        reconciler.stop()
         appdet.stop()
         hk.stop()
         sm.stop()
@@ -149,6 +148,18 @@ def main():
 
     tray = TrayApp(pm, config, flyout=flyout, on_settings=show_settings, on_quit=quit_app)
     flyout.settingsRequested.connect(show_settings)
+
+    reconciler = DisplayStateReconciler(
+        config,
+        pm,
+        sm,
+        appdet,
+        on_state_synced=lambda: tray.state_synced_signal.emit(),
+    )
+    power_monitor = PowerEventMonitor()
+    power_monitor.wakeDetected.connect(
+        lambda reason: reconciler.schedule_reconcile(reason=reason)
+    )
 
     def build_settings_window(pos=None, page_key=None, lang_toast=None):
         old_win = settings_holder["win"]
@@ -198,6 +209,7 @@ def main():
     pm.on_dim_change = lambda dimmed: tray.dim_changed_signal.emit(dimmed)
     pm.on_ambient_change = lambda amb: tray.ambient_changed_signal.emit(amb)
     hk.on_dim_toggle = lambda dimmed: tray.dim_changed_signal.emit(dimmed)
+    hk.on_ambient_toggle = lambda en: tray.ambient_changed_signal.emit(en)
     sm.set_ambient_pause_check(appdet.is_high_priority_active)
     appdet.on_high_priority_exit = lambda: sm.apply_ambient_now()
 
@@ -234,6 +246,11 @@ def main():
         if settings_holder["win"] is not None
         else None
     )
+    tray.state_synced_signal.connect(
+        lambda: settings_holder["win"].refresh_displays_if_visible()
+        if settings_holder["win"] is not None
+        else None
+    )
 
     def on_update_found(version, url):
         if version and url:
@@ -253,16 +270,16 @@ def main():
     hk.start()
     sm.start()
     appdet.start()
+    power_monitor.start()
 
-    watchdog = threading.Thread(target=_run_watchdog, args=(pm, watchdog_stop), daemon=True)
+    watchdog = threading.Thread(target=_run_watchdog, args=(reconciler, watchdog_stop), daemon=True)
     watchdog.start()
 
     run_async(lambda: autostart.sync_autostart(config))
 
-    # 8. Apply last-used profile asynchronously (starts unlocked)
+    # 8. Reconcile startup state from existing rules (starts unlocked)
     config.set("profile_lock", False)
-    active = config.get_active_profile()
-    run_async(lambda: pm.switch(active, force=True))
+    reconciler.schedule_reconcile(reason="startup")
 
     # Safety net: reset gamma on exit (no-op in debug mode)
     atexit.register(display.reset_colour_temperature)
@@ -287,6 +304,8 @@ def main():
 
     # Final cleanup
     watchdog_stop.set()
+    power_monitor.stop()
+    reconciler.stop()
     appdet.stop()
     hk.stop()
     sm.stop()

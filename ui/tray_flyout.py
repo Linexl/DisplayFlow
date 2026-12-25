@@ -10,6 +10,7 @@ import math
 import time
 from PySide6.QtCore import (
     QEasingCurve,
+    QEvent,
     QParallelAnimationGroup,
     QPoint,
     QPointF,
@@ -17,9 +18,10 @@ from PySide6.QtCore import (
     QRectF,
     QSize,
     Qt,
+    QTimer,
     Signal,
 )
-from PySide6.QtGui import QColor, QCursor, QFont, QPainter, QPainterPath, QPen
+from PySide6.QtGui import QColor, QCursor, QFont, QFontMetrics, QPainter, QPainterPath, QPen
 from PySide6.QtWidgets import (
     QApplication,
     QFrame,
@@ -87,7 +89,6 @@ class _ProfilePillButton(QToolButton):
         self.setFixedHeight(28)
         self.setCursor(Qt.PointingHandCursor)
         self.setAttribute(Qt.WA_Hover, True)
-        self.setToolTipDuration(4000)
 
         font = QFont(self.font())
         font.setPointSize(9)
@@ -165,7 +166,6 @@ class _FlyoutToggleButton(QToolButton):
         self.setFixedSize(size, size)
         self.setCursor(Qt.PointingHandCursor)
         self.setAttribute(Qt.WA_Hover, True)
-        self.setToolTipDuration(4000)
         qconfig.themeChanged.connect(lambda _: self.update())
 
     def set_active(self, active):
@@ -258,6 +258,100 @@ class _FlyoutToggleButton(QToolButton):
         painter.end()
 
 
+class _FlyoutTipBubble(QWidget):
+    """Atomic self-painted tooltip bubble that draws background and text together
+    on the very first frame (avoids Windows QToolTip blank-flash delay)."""
+
+    _SHADOW_PAD = 6
+    _PAD_X = 10
+    _PAD_Y = 5
+    _RADIUS = 6
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self._text = ""
+        self._font = QFont(self.font())
+        self._font.setPointSize(9)
+        self.setWindowFlags(
+            Qt.ToolTip
+            | Qt.FramelessWindowHint
+            | Qt.WindowStaysOnTopHint
+            | Qt.WindowDoesNotAcceptFocus
+            | Qt.NoDropShadowWindowHint
+        )
+        self.setAttribute(Qt.WA_TranslucentBackground, True)
+        self.setAttribute(Qt.WA_ShowWithoutActivating, True)
+        self.setAttribute(Qt.WA_TransparentForMouseEvents, True)
+        qconfig.themeChanged.connect(lambda _: self.update())
+
+    def text(self):
+        return self._text
+
+    def show_for_widget(self, target_widget, text):
+        if not text or target_widget is None or not target_widget.isVisible():
+            self.hide()
+            return
+        self._text = str(text)
+        fm = QFontMetrics(self._font)
+        w = max(40, fm.horizontalAdvance(self._text) + self._PAD_X * 2 + self._SHADOW_PAD * 2)
+        h = fm.height() + self._PAD_Y * 2 + self._SHADOW_PAD * 2
+
+        top_center = target_widget.mapToGlobal(QPoint(target_widget.width() // 2, 0))
+        x = top_center.x() - w // 2
+        y = top_center.y() - h + self._SHADOW_PAD - 4
+
+        screen = QApplication.screenAt(top_center) or QApplication.primaryScreen()
+        if screen is not None:
+            avail = screen.availableGeometry()
+            x = max(avail.left() + 4, min(x, avail.right() - w - 4))
+            if y < avail.top() + 4:
+                bottom_center = target_widget.mapToGlobal(
+                    QPoint(target_widget.width() // 2, target_widget.height())
+                )
+                y = bottom_center.y() - self._SHADOW_PAD + 4
+
+        self.setGeometry(x, y, w, h)
+        self.show()
+        self.raise_()
+        self.repaint()
+
+    def paintEvent(self, event):
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.Antialiasing)
+        painter.setRenderHint(QPainter.TextAntialiasing)
+
+        dark = isDarkTheme()
+        card_rect = QRectF(
+            self._SHADOW_PAD,
+            self._SHADOW_PAD,
+            self.width() - self._SHADOW_PAD * 2,
+            self.height() - self._SHADOW_PAD * 2,
+        )
+
+        # Subtle layered shadow inside widget bounds
+        base_alpha = 26 if dark else 16
+        for step in range(3, 0, -1):
+            spread = step * 1.4
+            s_rect = card_rect.adjusted(-spread, -spread + 1.0, spread, spread + 1.4)
+            alpha = int(base_alpha * (4 - step) / 3)
+            painter.setPen(Qt.NoPen)
+            painter.setBrush(QColor(0, 0, 0, alpha))
+            painter.drawRoundedRect(s_rect, self._RADIUS + spread * 0.4, self._RADIUS + spread * 0.4)
+
+        bg = QColor("#2D2D2D") if dark else QColor("#FBFBFB")
+        border = QColor(255, 255, 255, 42) if dark else QColor(0, 0, 0, 36)
+        fg = QColor("#F2F2F2") if dark else QColor("#1A1A1A")
+
+        painter.setBrush(bg)
+        painter.setPen(QPen(border, 1.0))
+        painter.drawRoundedRect(card_rect, self._RADIUS, self._RADIUS)
+
+        painter.setFont(self._font)
+        painter.setPen(fg)
+        painter.drawText(card_rect, Qt.AlignCenter, self._text)
+        painter.end()
+
+
 class TrayFlyout(QWidget):
     """Floating Twinkle Tray style panel for quick unified display adjustments."""
 
@@ -276,6 +370,14 @@ class TrayFlyout(QWidget):
         self._cached_monitor = None
         self._refreshing = False
         self._open_ani = None
+        self._button_tips = {}
+        self._tip_target = None
+        self._tip_bubble = _FlyoutTipBubble()
+        self._tip_timer = QTimer(self)
+        self._tip_timer.setSingleShot(True)
+        self._tip_timer.setInterval(180)
+        self._tip_timer.timeout.connect(self._show_pending_tip)
+        self._tip_buttons = ()
 
         self.setWindowFlags(
             Qt.Popup | Qt.FramelessWindowHint | Qt.NoDropShadowWindowHint
@@ -284,6 +386,15 @@ class TrayFlyout(QWidget):
         self.setFixedWidth(368 + _SHADOW_MARGIN * 2)
 
         self._build_ui()
+        self._tip_buttons = (
+            self._ambient_btn,
+            self._dim_btn,
+            self._lock_btn,
+            self._settings_btn,
+        )
+        for btn in self._tip_buttons:
+            btn.installEventFilter(self)
+        self.destroyed.connect(self._cleanup_tip)
         qconfig.themeChanged.connect(lambda _: self._apply_theme())
         self._apply_theme()
 
@@ -411,7 +522,6 @@ class TrayFlyout(QWidget):
 
         self._settings_btn = TransparentToolButton(FIF.SETTING, self._footer)
         self._settings_btn.setFixedSize(32, 32)
-        self._settings_btn.setToolTipDuration(4000)
         self._settings_btn.clicked.connect(self._on_settings_clicked)
         btns_row.addWidget(self._settings_btn)
 
@@ -471,23 +581,57 @@ class TrayFlyout(QWidget):
 
     def _apply_theme(self):
         try:
-            dark = isDarkTheme()
             self._card.setStyleSheet("QWidget#flyoutCard { background: transparent; }")
             self._footer.setStyleSheet("QFrame#flyoutFooter { background: transparent; border: none; }")
-            if dark:
-                tip_qss = (
-                    "QToolTip { background-color: #2D2D2D; color: #F2F2F2; "
-                    "border: 1px solid rgba(255, 255, 255, 0.16); padding: 4px 8px; }"
-                )
-            else:
-                tip_qss = (
-                    "QToolTip { background-color: #FBFBFB; color: #1A1A1A; "
-                    "border: 1px solid rgba(0, 0, 0, 0.14); padding: 4px 8px; }"
-                )
-            self.setStyleSheet(tip_qss)
             self.update()
+            if self._tip_bubble is not None:
+                self._tip_bubble.update()
         except RuntimeError:
             pass
+
+    def _cleanup_tip(self):
+        if self._tip_bubble is not None:
+            try:
+                self._tip_bubble.hide()
+                self._tip_bubble.deleteLater()
+            except RuntimeError:
+                pass
+            self._tip_bubble = None
+
+    def _show_pending_tip(self):
+        if not self.isVisible() or self._tip_target is None or self._tip_bubble is None:
+            return
+        text = self._button_tips.get(self._tip_target, "")
+        if text:
+            self._tip_bubble.show_for_widget(self._tip_target, text)
+        else:
+            self._tip_bubble.hide()
+
+    def _hide_tip(self):
+        self._tip_timer.stop()
+        self._tip_target = None
+        if self._tip_bubble is not None:
+            self._tip_bubble.hide()
+
+    def get_button_tooltip(self, btn):
+        """Return the hotkey-synced custom tooltip text configured for a footer button."""
+        return self._button_tips.get(btn, "")
+
+    def eventFilter(self, obj, event):
+        if obj in self._tip_buttons:
+            etype = event.type()
+            if etype == QEvent.Enter:
+                self._tip_target = obj
+                if self._tip_bubble is not None and self._tip_bubble.isVisible():
+                    self._show_pending_tip()
+                else:
+                    self._tip_timer.start()
+            elif etype in (QEvent.Leave, QEvent.MouseButtonPress, QEvent.Hide):
+                if self._tip_target is obj or etype != QEvent.Leave:
+                    self._hide_tip()
+            elif etype == QEvent.ToolTip:
+                return True
+        return super().eventFilter(obj, event)
 
     def _format_tooltip(self, base_text, hotkey_key=None):
         """Append formatted hotkey ONLY when global hotkeys are enabled and key is bound."""
@@ -500,11 +644,21 @@ class TrayFlyout(QWidget):
 
     def _update_tooltips(self):
         locked = self.pm.is_locked()
-        self._ambient_btn.setToolTip(self._format_tooltip(t("flyout.ambient_tooltip")))
-        self._dim_btn.setToolTip(self._format_tooltip(t("flyout.dim_tooltip"), "quick_dim"))
         lock_base = t("flyout.unlock_tooltip") if locked else t("flyout.lock_tooltip")
-        self._lock_btn.setToolTip(self._format_tooltip(lock_base, "lock"))
-        self._settings_btn.setToolTip(t("flyout.settings_tooltip"))
+        self._button_tips = {
+            self._ambient_btn: self._format_tooltip(t("flyout.ambient_tooltip"), "ambient"),
+            self._dim_btn: self._format_tooltip(t("flyout.dim_tooltip"), "quick_dim"),
+            self._lock_btn: self._format_tooltip(lock_base, "lock"),
+            self._settings_btn: t("flyout.settings_tooltip"),
+        }
+        if (
+            self._tip_bubble is not None
+            and self._tip_bubble.isVisible()
+            and self._tip_target in self._button_tips
+        ):
+            self._tip_bubble.show_for_widget(
+                self._tip_target, self._button_tips[self._tip_target]
+            )
 
     @staticmethod
     def _clear_flow_layout(flow_layout):
@@ -521,15 +675,8 @@ class TrayFlyout(QWidget):
         self._profile_buttons.clear()
 
         active = self.pm.get_active()
-        hotkeys_on = bool(self.config.get("hotkeys_enabled", True))
         for name in self.pm.get_profile_names():
             btn = _ProfilePillButton(t_profile(name), active=(name == active), parent=self._chips_widget)
-            if hotkeys_on:
-                prof = self.config.get_profile(name) or {}
-                hk_disp = format_hotkey_display(prof.get("hotkey", ""))
-                btn.setToolTip(hk_disp if hk_disp else "")
-            else:
-                btn.setToolTip("")
             btn.clicked.connect(lambda checked=False, n=name: self._on_profile_chip_clicked(n))
             self._chips_layout.addWidget(btn)
             btn.show()
@@ -807,6 +954,7 @@ class TrayFlyout(QWidget):
                 s._adjustHandlePos()
 
     def hideEvent(self, event):
+        self._hide_tip()
         self._stop_open_animation()
         self._last_hide_time = time.monotonic()
         super().hideEvent(event)

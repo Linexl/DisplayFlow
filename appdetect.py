@@ -290,6 +290,25 @@ class AppDetector:
         """Return True when a game or custom-rule app currently holds priority (>= 2)."""
         return bool(self._active_app_pid is not None and self._active_priority >= 2)
 
+    def get_expected_profile(self):
+        """Read-only evaluation of which (priority, profile_name) should be active right now."""
+        if not self.config.get("app_aware_enabled", False):
+            return 0, None
+
+        tr_prio, tr_prof = 0, None
+        if self._active_app_pid is not None and psutil.pid_exists(self._active_app_pid):
+            tr_prio, tr_prof = self._classify_foreground(self._active_app_exe)
+
+        fg_prio, fg_prof = self._classify_foreground(get_foreground_exe())
+
+        if fg_prio > tr_prio and fg_prof:
+            return fg_prio, fg_prof
+        if tr_prio > 0 and tr_prof:
+            return tr_prio, tr_prof
+        if fg_prio > 0 and fg_prof:
+            return fg_prio, fg_prof
+        return 0, None
+
     def start(self):
         """Start the detection thread."""
         self._stop_event.clear()

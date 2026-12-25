@@ -26,7 +26,6 @@
     "ambient": "Ambient",
     "lock_profile": "Lock Profile",
     "unlock_profile": "Unlock Profile",
-    "disco": "Disco Mode",
     "settings": "Settings",
     "quit": "Quit",
     "brightness": "Brightness",
@@ -167,7 +166,7 @@
     "mica": "Mica Blur",
     "mica_desc": "Enable translucent Windows 11 Mica backdrop behind the settings window.",
     "hotkeys": "Hotkeys",
-    "hotkey_info": "Profiles: Ctrl+Alt+1/2/3/4\nQuick Dim: Ctrl+Alt+D    Lock: Ctrl+Alt+L\nBrightness: Ctrl+Alt+Shift+Up/Down (±5%), PgUp/PgDn (±15%)\nColour Temp: Ctrl+Alt+Shift+Left/Right (±200K)",
+    "hotkey_info": "Profiles: Ctrl+Alt+Shift+1/2/3/4\nQuick Dim: Ctrl+Alt+Shift+D    Lock: Ctrl+Alt+Shift+L    Ambient: Ctrl+Alt+Shift+A",
     "status": "Current Status",
     "refresh_status": "Refresh Status",
     "profile": "Profile: {name}",
@@ -202,7 +201,8 @@
     "dialog_hint": "Press a new key combination.\nPress Delete to unbind, or Esc to cancel.",
     "profiles_label": "Switch Profiles",
     "quick_dim_label": "Quick Dim Toggle",
-    "lock_label": "Toggle Profile Lock"
+    "lock_label": "Toggle Profile Lock",
+    "ambient_label": "Ambient Mode Toggle"
   },
   "about": {
     "version": "Version {version}",
@@ -238,7 +238,7 @@
     "check_location": "Location",
     "location_not_set": "Not set — go to Settings > Schedule > Detect\nto enable sunrise/sunset auto-switching",
     "location_set": "Set to {lat}, {lon}",
-    "tip": "Tip: Right-click the tray icon to switch profiles\nor press Ctrl+Alt+1/2/3 for quick switching.",
+    "tip": "Tip: Right-click the tray icon to switch profiles\nor press Ctrl+Alt+Shift+1/2/3 for quick switching.",
     "got_it": "Got it!",
     "notification_switch": "Switched to {name}"
   }

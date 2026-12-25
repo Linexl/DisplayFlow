@@ -1200,6 +1200,7 @@ class _HotkeysPage(_BaseSettingsPage):
         self._action_defs = [
             ("quick_dim", t("hotkeys.quick_dim_label")),
             ("lock", t("hotkeys.lock_label")),
+            ("ambient", t("hotkeys.ambient_label")),
         ]
         self._build_action_rows()
         self.rebuild_profile_rows()

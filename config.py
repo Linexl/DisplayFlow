@@ -10,7 +10,7 @@ from pathlib import Path
 
 
 DEFAULTS = {
-    "version": 4,
+    "version": 5,
     "active_profile": "Work",
     "transition_ms": 0,
     "auto_start": True,
@@ -18,18 +18,19 @@ DEFAULTS = {
     "first_run_complete": False,
     "hotkeys_enabled": True,
     "hotkeys": {
-        "quick_dim": "ctrl+alt+d",
-        "lock": "ctrl+alt+l",
+        "quick_dim": "ctrl+alt+shift+d",
+        "lock": "ctrl+alt+shift+l",
+        "ambient": "ctrl+alt+shift+a",
     },
-    "quick_dim_hotkey": "ctrl+alt+d",
+    "quick_dim_hotkey": "ctrl+alt+shift+d",
     "profile_lock": False,
     "ambient_mode": False,
     "notifications_enabled": True,
     "profiles": {
-        "Work": {"brightness": 80, "colour_temp": 6500, "hotkey": "ctrl+alt+1", "refresh_rate": 0},
-        "Code": {"brightness": 50, "colour_temp": 5000, "hotkey": "ctrl+alt+2", "refresh_rate": 0},
-        "Game": {"brightness": 75, "colour_temp": 6500, "hotkey": "ctrl+alt+3", "refresh_rate": 0},
-        "Cinema": {"brightness": 30, "colour_temp": 3500, "hotkey": "ctrl+alt+4", "refresh_rate": 0},
+        "Work": {"brightness": 80, "colour_temp": 6500, "hotkey": "ctrl+alt+shift+1", "refresh_rate": 0},
+        "Code": {"brightness": 50, "colour_temp": 5000, "hotkey": "ctrl+alt+shift+2", "refresh_rate": 0},
+        "Game": {"brightness": 75, "colour_temp": 6500, "hotkey": "ctrl+alt+shift+3", "refresh_rate": 0},
+        "Cinema": {"brightness": 30, "colour_temp": 3500, "hotkey": "ctrl+alt+shift+4", "refresh_rate": 0},
     },
     "schedule_rules": [
         {"time": "08:00", "profile": "Work"},
@@ -114,7 +115,31 @@ class Config:
                         if isinstance(sun_cfg, dict) and sun_cfg.get("latitude", 0) == 0 and sun_cfg.get("longitude", 0) == 0:
                             sun_cfg["latitude"] = 39.90
                             sun_cfg["longitude"] = 116.40
-                        self._data["version"] = 4
+                    if loaded_ver < 5:
+                        profiles = self._data.get("profiles", {})
+                        profile_hk_map = (
+                            ("Work", "ctrl+alt+1", "ctrl+alt+shift+1"),
+                            ("Code", "ctrl+alt+2", "ctrl+alt+shift+2"),
+                            ("Game", "ctrl+alt+3", "ctrl+alt+shift+3"),
+                            ("Cinema", "ctrl+alt+4", "ctrl+alt+shift+4"),
+                        )
+                        for name, old_hk, new_hk in profile_hk_map:
+                            prof = profiles.get(name)
+                            if isinstance(prof, dict) and str(prof.get("hotkey", "")).strip().lower() == old_hk:
+                                prof["hotkey"] = new_hk
+                        hk_cfg = self._data.get("hotkeys", {})
+                        if isinstance(hk_cfg, dict):
+                            action_hk_map = (
+                                ("quick_dim", "ctrl+alt+d", "ctrl+alt+shift+d"),
+                                ("lock", "ctrl+alt+l", "ctrl+alt+shift+l"),
+                                ("ambient", "ctrl+alt+a", "ctrl+alt+shift+a"),
+                            )
+                            for k, old_hk, new_hk in action_hk_map:
+                                if str(hk_cfg.get(k, "")).strip().lower() == old_hk:
+                                    hk_cfg[k] = new_hk
+                        if str(self._data.get("quick_dim_hotkey", "")).strip().lower() == "ctrl+alt+d":
+                            self._data["quick_dim_hotkey"] = "ctrl+alt+shift+d"
+                        self._data["version"] = 5
                 except (json.JSONDecodeError, OSError):
                     self._data = defaults
             else:

@@ -21,8 +21,9 @@ except ImportError:
     _HAS_SVG = False
 
 
-LOCK_COLOUR = (220, 50, 50)
-DEBUG_COLOUR = (255, 185, 0)
+AMBIENT_COLOUR = (255, 175, 0)   # Top-right amber dot: Ambient Mode
+DIM_COLOUR = (68, 72, 80)        # Bottom-left dark gray dot: Quick Dim
+LOCK_COLOUR = (225, 60, 60)      # Bottom-right red dot: Profile Lock
 
 
 def _render_brightness_svg(painter, target_rect):
@@ -36,8 +37,9 @@ def _render_brightness_svg(painter, target_rect):
     painter.drawPixmap(target_rect.toRect(), pm)
 
 
-def _render_tray_pixmap(size=64, locked=False, debug_mode=False):
-    """Render a crisp transparent-background Fluent white sun tray icon pixmap."""
+def _render_tray_pixmap(size=64, ambient=False, dimmed=False, locked=False):
+    """Render a crisp transparent-background Fluent white sun tray icon pixmap
+    with corner status dots mapped to Ambient, Quick Dim, and Lock modes."""
     pixmap = QPixmap(size, size)
     pixmap.fill(Qt.transparent)
 
@@ -47,29 +49,38 @@ def _render_tray_pixmap(size=64, locked=False, debug_mode=False):
 
     _render_brightness_svg(painter, QRectF(0, 0, size, size))
 
-    # Subtle bottom-right lock indicator dot
-    if locked:
-        d = max(4.5, size * 0.24)
-        painter.setPen(QPen(QColor(0, 0, 0, 140), max(0.8, size * 0.03)))
-        painter.setBrush(QColor(*LOCK_COLOUR))
-        painter.drawEllipse(QPointF(size - d / 2.0 - 0.5, size - d / 2.0 - 0.5), d / 2.0, d / 2.0)
+    d = max(4.5, size * 0.24)
+    r = d / 2.0
+    pad = 0.5
+    outline = QPen(QColor(0, 0, 0, 160), max(0.8, size * 0.03))
 
-    # Subtle top-right debug mode indicator dot (only when launched with --debug)
-    if debug_mode:
-        d = max(4.0, size * 0.22)
-        painter.setPen(QPen(QColor(0, 0, 0, 140), max(0.8, size * 0.03)))
-        painter.setBrush(QColor(*DEBUG_COLOUR))
-        painter.drawEllipse(QPointF(size - d / 2.0 - 0.5, d / 2.0 + 0.5), d / 2.0, d / 2.0)
+    def _draw_dot(cx, cy, rgb, pen=None):
+        painter.setPen(outline if pen is None else pen)
+        painter.setBrush(QColor(*rgb))
+        painter.drawEllipse(QPointF(cx, cy), r, r)
+
+    # Top-right amber dot: Ambient Mode
+    if ambient:
+        _draw_dot(size - r - pad, r + pad, AMBIENT_COLOUR)
+
+    # Bottom-left dark gray dot: Quick Dim (light rim for visibility on dark taskbars)
+    if dimmed:
+        light_outline = QPen(QColor(240, 240, 240, 220), max(1.0, size * 0.045))
+        _draw_dot(r + pad, size - r - pad, DIM_COLOUR, pen=light_outline)
+
+    # Bottom-right red dot: Profile Lock
+    if locked:
+        _draw_dot(size - r - pad, size - r - pad, LOCK_COLOUR)
 
     painter.end()
     return pixmap
 
 
-def _render_tray_icon(locked=False, debug_mode=False):
+def _render_tray_icon(ambient=False, dimmed=False, locked=False):
     """Build a multi-resolution HiDPI QIcon including 20px (125%) and 24px (150%)."""
     icon = QIcon()
     for sz in (16, 20, 24, 28, 32, 40, 48, 64):
-        icon.addPixmap(_render_tray_pixmap(size=sz, locked=locked, debug_mode=debug_mode))
+        icon.addPixmap(_render_tray_pixmap(size=sz, ambient=ambient, dimmed=dimmed, locked=locked))
     return icon
 
 
@@ -113,6 +124,7 @@ class TrayApp(QObject):
     lock_changed_signal = Signal(bool)
     dim_changed_signal = Signal(bool)
     ambient_changed_signal = Signal(bool)
+    state_synced_signal = Signal()
     notify_signal = Signal(str, str)
     update_available_signal = Signal(str, str)
 
@@ -136,6 +148,7 @@ class TrayApp(QObject):
         self.lock_changed_signal.connect(self._handle_lock_changed)
         self.dim_changed_signal.connect(self._handle_dim_changed)
         self.ambient_changed_signal.connect(self._handle_ambient_changed)
+        self.state_synced_signal.connect(self._handle_state_synced)
         self.notify_signal.connect(self._handle_notify)
 
         self._tray.activated.connect(self._on_activated)
@@ -167,15 +180,22 @@ class TrayApp(QObject):
         self.profile_switched_signal.emit(profile_name)
 
     def _get_icon(self):
+        ambient = bool(self.config.get("ambient_mode", False))
+        dimmed = display.is_dimmed()
         locked = self.pm.is_locked()
-        debug_on = display.is_debug_mode()
-        key = (locked, debug_on)
+        key = (ambient, dimmed, locked)
         if key not in self._icon_cache:
-            self._icon_cache[key] = _render_tray_icon(locked=locked, debug_mode=debug_on)
+            self._icon_cache[key] = _render_tray_icon(
+                ambient=ambient, dimmed=dimmed, locked=locked
+            )
         return self._icon_cache[key]
 
     def _build_title(self, profile_name):
         flags = []
+        if bool(self.config.get("ambient_mode", False)):
+            flags.append(t("general.ambient_label"))
+        if display.is_dimmed():
+            flags.append(t("general.dimmed"))
         if self.pm.is_locked():
             flags.append(t("general.locked"))
         if display.is_debug_mode():
@@ -217,6 +237,12 @@ class TrayApp(QObject):
         self._update_icon()
         if self.flyout:
             self.flyout.refresh_state()
+
+    def _handle_state_synced(self):
+        self._update_icon()
+        if self.flyout and self.flyout.isVisible():
+            self.flyout.refresh_state()
+            self.flyout.refresh_monitors_async()
 
     def _handle_notify(self, title, message):
         self._toast.show_message(title, message, duration_ms=2000)

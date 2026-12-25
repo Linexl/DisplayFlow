@@ -26,7 +26,6 @@
     "ambient": "环境光模式",
     "lock_profile": "锁定配置",
     "unlock_profile": "解锁配置",
-    "disco": "迪斯科模式",
     "settings": "设置",
     "quit": "退出",
     "brightness": "亮度",
@@ -167,7 +166,7 @@
     "mica": "云母模糊",
     "mica_desc": "在设置窗口背景启用 Windows 11 云母半透明模糊效果。",
     "hotkeys": "快捷键",
-    "hotkey_info": "切换配置：Ctrl+Alt+1/2/3/4\n一键调暗：Ctrl+Alt+D    锁定配置：Ctrl+Alt+L\n调节亮度：Ctrl+Alt+Shift+上/下 (±5%)，PgUp/PgDn (±15%)\n调节色温：Ctrl+Alt+Shift+左/右 (±200K)",
+    "hotkey_info": "切换配置：Ctrl+Alt+Shift+1/2/3/4\n一键调暗：Ctrl+Alt+Shift+D    锁定配置：Ctrl+Alt+Shift+L    环境光：Ctrl+Alt+Shift+A",
     "status": "当前状态",
     "refresh_status": "刷新状态",
     "profile": "当前配置：{name}",
@@ -202,7 +201,8 @@
     "dialog_hint": "请直接按下新的组合键。\n按 Delete 取消绑定，按 Esc 取消。",
     "profiles_label": "切换配置",
     "quick_dim_label": "一键调暗切换",
-    "lock_label": "锁定 / 解锁配置"
+    "lock_label": "锁定 / 解锁配置",
+    "ambient_label": "环境光模式切换"
   },
   "about": {
     "version": "版本 {version}",
@@ -238,7 +238,7 @@
     "check_location": "地理位置",
     "location_not_set": "未设置 — 请前往“设置 > 定时 > 自动检测”\n以启用日出/日落自动切换",
     "location_set": "已设置为 {lat}, {lon}",
-    "tip": "提示：右键点击系统托盘图标可切换配置，\n或按 Ctrl+Alt+1/2/3 快速切换。",
+    "tip": "提示：右键点击系统托盘图标可切换配置，\n或按 Ctrl+Alt+Shift+1/2/3 快速切换。",
     "got_it": "知道了",
     "notification_switch": "已切换到 {name}"
   }

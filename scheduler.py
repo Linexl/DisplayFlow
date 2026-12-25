@@ -127,6 +127,84 @@ class ScheduleManager:
                     self._sunset_time.strftime("%H:%M"))
         return None, None
 
+    def get_scheduled_profile_now(self, now=None):
+        """Compute which profile should be active right now according to enabled
+        fixed-time and sunrise/sunset rules (no historical replay)."""
+        now = now or datetime.datetime.now()
+        events = []
+
+        if self.config.get("schedule_enabled", False):
+            for rule in self.config.get_schedule_rules():
+                time_str = str(rule.get("time", "")).strip()
+                profile = rule.get("profile", "")
+                if not time_str or not profile or self.config.get_profile(profile) is None:
+                    continue
+                try:
+                    parts = time_str.split(":")
+                    hour = int(parts[0])
+                    minute = int(parts[1])
+                    second = int(parts[2]) if len(parts) > 2 else 0
+                    trig = now.replace(hour=hour, minute=minute, second=second, microsecond=0)
+                    events.append((trig, profile))
+                except (ValueError, IndexError):
+                    continue
+
+        sun_config = self.config.get("sun_schedule", {}) or {}
+        if sun_config.get("enabled", False):
+            self._update_sun_times()
+            if self._sunrise_time is not None:
+                p = sun_config.get("sunrise_profile", "Work")
+                if p and self.config.get_profile(p) is not None:
+                    events.append((self._sunrise_time, p))
+            if self._sunset_time is not None:
+                p = sun_config.get("sunset_profile", "Code")
+                if p and self.config.get_profile(p) is not None:
+                    events.append((self._sunset_time, p))
+
+        if not events:
+            return None
+
+        events.sort(key=lambda item: item[0])
+        chosen = None
+        for trig, profile in events:
+            if trig <= now:
+                chosen = profile
+        if chosen is None:
+            # Before the first trigger of today -> wrap to the last trigger of the day
+            chosen = events[-1][1]
+        return chosen
+
+    def get_ambient_temp_now(self, now=None):
+        """Calculate the target ambient colour temperature (3500K-6500K) for `now`."""
+        if not HAS_ASTRAL:
+            return None
+
+        self._update_sun_times(force=True)
+        if self._sunrise_time is None or self._sunset_time is None:
+            return None
+
+        now = now or datetime.datetime.now()
+        sunrise = self._sunrise_time
+        sunset = self._sunset_time
+        noon = sunrise + (sunset - sunrise) / 2
+        evening_end = sunset + datetime.timedelta(hours=2)
+
+        if now < sunrise:
+            target_k = 3500
+        elif now < noon:
+            progress = (now - sunrise).total_seconds() / (noon - sunrise).total_seconds()
+            target_k = int(5000 + progress * 1500)
+        elif now < sunset:
+            progress = (now - noon).total_seconds() / (sunset - noon).total_seconds()
+            target_k = int(6500 - progress * 1500)
+        elif now < evening_end:
+            progress = (now - sunset).total_seconds() / (evening_end - sunset).total_seconds()
+            target_k = int(5000 - progress * 1500)
+        else:
+            target_k = 3500
+
+        return max(3500, min(6500, target_k))
+
     def apply_ambient_now(self):
         """Immediately apply ambient colour temperature if active and not paused/locked."""
         self._apply_ambient_mode(force=True)
@@ -139,46 +217,10 @@ class ScheduleManager:
             return
         if self._is_ambient_paused and self._is_ambient_paused():
             return
-        if not HAS_ASTRAL:
+
+        target_k = self.get_ambient_temp_now()
+        if target_k is None:
             return
-
-        self._update_sun_times(force=True)
-        if self._sunrise_time is None or self._sunset_time is None:
-            return
-
-        import display
-        now = datetime.datetime.now()
-
-        # Calculate target colour temp based on sun position
-        # Sunrise -> noon: 5000K -> 6500K
-        # Noon -> sunset: 6500K -> 5000K
-        # Sunset -> sunset+2h: 5000K -> 3500K
-        # Night (after sunset+2h): 3500K
-        # Before sunrise: 3500K
-
-        sunrise = self._sunrise_time
-        sunset = self._sunset_time
-        noon = sunrise + (sunset - sunrise) / 2
-        evening_end = sunset + datetime.timedelta(hours=2)
-
-        if now < sunrise:
-            target_k = 3500
-        elif now < noon:
-            # Morning warming up
-            progress = (now - sunrise).total_seconds() / (noon - sunrise).total_seconds()
-            target_k = int(5000 + progress * 1500)
-        elif now < sunset:
-            # Afternoon cooling down
-            progress = (now - noon).total_seconds() / (sunset - noon).total_seconds()
-            target_k = int(6500 - progress * 1500)
-        elif now < evening_end:
-            # Evening dimming
-            progress = (now - sunset).total_seconds() / (evening_end - sunset).total_seconds()
-            target_k = int(5000 - progress * 1500)
-        else:
-            target_k = 3500
-
-        target_k = max(3500, min(6500, target_k))
 
         # Apply immediately when forced, or when the difference is noticeable (>100K)
         current_k = display.get_colour_temperature()

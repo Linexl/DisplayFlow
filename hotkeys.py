@@ -1,37 +1,38 @@
 """
 DisplayFlow — Global Hotkeys
-Registers configurable hotkeys for profile switching, quick dim, and lock.
+Registers configurable hotkeys for profile switching, quick dim, lock, and ambient mode.
 """
 
 import keyboard
 
 
 _DISPLAY_MAP = {
-    "page up": "PGUP",
-    "page down": "PGDN",
-    "pgup": "PGUP",
-    "pgdn": "PGDN",
-    "control": "CTRL",
-    "ctrl": "CTRL",
-    "alt": "ALT",
-    "shift": "SHIFT",
-    "win": "WIN",
-    "meta": "WIN",
-    "super": "WIN",
-    "escape": "ESC",
-    "esc": "ESC",
-    "return": "ENTER",
-    "enter": "ENTER",
-    "up": "UP",
-    "down": "DOWN",
-    "left": "LEFT",
-    "right": "RIGHT",
-    "space": "SPACE",
-    "backspace": "BACKSPACE",
-    "delete": "DEL",
-    "insert": "INS",
-    "home": "HOME",
-    "end": "END",
+    "page up": "PgUp",
+    "page down": "PgDn",
+    "pgup": "PgUp",
+    "pgdn": "PgDn",
+    "control": "Ctrl",
+    "ctrl": "Ctrl",
+    "alt": "Alt",
+    "shift": "Shift",
+    "win": "Win",
+    "meta": "Win",
+    "super": "Win",
+    "escape": "Esc",
+    "esc": "Esc",
+    "return": "Enter",
+    "enter": "Enter",
+    "up": "Up",
+    "down": "Down",
+    "left": "Left",
+    "right": "Right",
+    "space": "Space",
+    "backspace": "Backspace",
+    "delete": "Del",
+    "insert": "Ins",
+    "home": "Home",
+    "end": "End",
+    "tab": "Tab",
 }
 
 
@@ -44,21 +45,22 @@ def normalize_hotkey(combo):
 
 
 def format_hotkey_display(combo):
-    """Format a hotkey combo cleanly in UPPERCASE for UI display."""
+    """Format a hotkey combo cleanly in Title Case for UI display."""
     norm = normalize_hotkey(combo)
     if not norm:
         return ""
     formatted = []
     for part in norm.split("+"):
-        formatted.append(_DISPLAY_MAP.get(part, part.upper()))
+        formatted.append(_DISPLAY_MAP.get(part, part.capitalize()))
     return " + ".join(formatted)
 
 
 class HotkeyManager:
-    def __init__(self, profile_manager, config, on_dim_toggle=None):
+    def __init__(self, profile_manager, config, on_dim_toggle=None, on_ambient_toggle=None):
         self.pm = profile_manager
         self.config = config
         self.on_dim_toggle = on_dim_toggle  # callback(is_dimmed)
+        self.on_ambient_toggle = on_ambient_toggle  # callback(is_ambient)
         self._registered = []
 
     def start(self):
@@ -83,6 +85,7 @@ class HotkeyManager:
         action_map = [
             ("quick_dim", self._on_dim),
             ("lock", self._on_lock),
+            ("ambient", self._on_ambient),
         ]
         for action_key, handler in action_map:
             combo = normalize_hotkey(hk_cfg.get(action_key, ""))
@@ -125,3 +128,28 @@ class HotkeyManager:
 
     def _on_lock(self):
         self.pm.toggle_lock()
+
+    def _on_ambient(self):
+        enable = not bool(self.config.get("ambient_mode", False))
+        self.config.set("ambient_mode", enable)
+        if enable:
+            if self.config.get("profile_lock", False):
+                self.config.set("profile_lock", False)
+                if self.pm.on_lock_change:
+                    try:
+                        self.pm.on_lock_change(False)
+                    except Exception:
+                        pass
+            import display
+            if display.is_dimmed():
+                display.toggle_quick_dim()
+                if self.on_dim_toggle:
+                    try:
+                        self.on_dim_toggle(False)
+                    except Exception:
+                        pass
+        if self.on_ambient_toggle:
+            try:
+                self.on_ambient_toggle(enable)
+            except Exception:
+                pass
