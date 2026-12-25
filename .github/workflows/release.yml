@@ -40,6 +40,7 @@ jobs:
         uses: actions/checkout@v4
         with:
           fetch-depth: 0
+          fetch-tags: true
 
       - name: Set up Python 3.12
         uses: actions/setup-python@v5
@@ -167,6 +168,12 @@ jobs:
           WHATS_NEW_ZH: ${{ inputs.whats_new_zh }}
           WHATS_NEW_EN: ${{ inputs.whats_new_en }}
         run: |
+          if (-not [string]::IsNullOrWhiteSpace($env:TAG_NAME)) {
+            git fetch origin "refs/tags/$($env:TAG_NAME):refs/tags/$($env:TAG_NAME)" --force
+            if ($LASTEXITCODE -ne 0) {
+              Write-Host "Tag $($env:TAG_NAME) not fetched from origin (may not exist yet on workflow_dispatch)."
+            }
+          }
           python .github/scripts/build_release_notes.py --output release_notes.md
 
       - name: Publish GitHub Release

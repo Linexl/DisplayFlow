@@ -36,12 +36,23 @@ def _normalize_bullets(raw_text: str) -> list[str]:
 
 
 def _read_tag_message(tag_name: str) -> str:
-    """Return the message body of an annotated Git tag, or '' if unavailable."""
+    """Return the message body of an annotated Git tag, or '' for lightweight/missing tags."""
     if not tag_name:
         return ""
+    ref = f"refs/tags/{tag_name}"
     try:
+        type_proc = subprocess.run(
+            ["git", "for-each-ref", "--format=%(objecttype)", ref],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            check=False,
+        )
+        if type_proc.returncode != 0 or type_proc.stdout.strip() != "tag":
+            return ""
+
         proc = subprocess.run(
-            ["git", "for-each-ref", "--format=%(contents)", f"refs/tags/{tag_name}"],
+            ["git", "for-each-ref", "--format=%(contents)", ref],
             capture_output=True,
             text=True,
             encoding="utf-8",
