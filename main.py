@@ -1,8 +1,10 @@
 """
 DisplayPal — Main Entry Point
-Orchestrates all threads: tray, hotkeys, scheduler, watchdog, UI.
+PySide6 + PySide6-Fluent-Widgets application orchestrating tray, flyout,
+settings window, hotkeys, scheduler, app detection, watchdog, and debug mode.
 """
 
+import argparse
 import atexit
 import sys
 import threading
@@ -11,26 +13,34 @@ from pathlib import Path
 # Ensure project directory is on path (for PyInstaller and direct running)
 sys.path.insert(0, str(Path(__file__).parent))
 
+from PySide6.QtCore import Qt, QTimer
+from PySide6.QtWidgets import QApplication
+
+import autostart
 import display
 import i18n
-from config import Config
-from profiles import ProfileManager
-from tray import TrayApp
-from hotkeys import HotkeyManager
-from scheduler import ScheduleManager
-from ui.settings_window import SettingsWindow
-from stats import StatsTracker
 from appdetect import AppDetector
+from config import Config
+from hotkeys import HotkeyManager
+from profiles import ProfileManager
+from scheduler import ScheduleManager
+from stats import StatsTracker
+from tray import TrayApp
+from ui.dialogs import FirstRunDialog, UpdateDialog
+from ui.settings_window import SettingsWindow, apply_global_theme
+from ui.tray_flyout import TrayFlyout
+from ui.workers import HardwareDispatcher, run_async
 from updater import check_for_update
-import autostart
 
 
 def _run_watchdog(pm, stop_event):
     """Watchdog thread: re-applies profile if gamma ramp is reset (e.g., monitor wake)."""
     while not stop_event.is_set():
-        stop_event.wait(10)  # check every 10 seconds
+        stop_event.wait(10)
         if stop_event.is_set():
             break
+        if display.is_debug_mode():
+            continue
         if not display.check_gamma_ramp_intact():
             active = pm.get_active()
             profile = pm.config.get_profile(active)
@@ -39,242 +49,182 @@ def _run_watchdog(pm, stop_event):
                 display.set_brightness(profile.get("brightness", 70))
 
 
-def main():
-    # 1. Load config
-    config = Config()
+def _parse_args(argv):
+    parser = argparse.ArgumentParser(description="DisplayPal")
+    parser.add_argument(
+        "--debug",
+        "--dry-run",
+        dest="debug",
+        action="store_true",
+        help="Run in debug mode (UI preview only, do not modify real monitors).",
+    )
+    args, qt_args = parser.parse_known_args(argv[1:])
+    return args, [argv[0]] + qt_args
 
-    # 2. Load language
+
+def main():
+    args, qt_argv = _parse_args(sys.argv)
+
+    # 1. Load config & language
+    config = Config()
     i18n.load_language(config.get("language", "en"))
 
-    # 2. Create profile manager
+    # 2. Enable debug mode BEFORE any hardware calls if requested by CLI or config
+    debug_enabled = bool(args.debug or config.get("debug_mode", False))
+    display.set_debug_mode(debug_enabled)
+
+    # 3. Create Qt application (never auto-quit when settings window hides)
+    app = QApplication(qt_argv)
+    app.setQuitOnLastWindowClosed(False)
+    app.setApplicationName("DisplayPal")
+
+    # Apply saved Fluent theme (auto / light / dark)
+    apply_global_theme(config.get("theme", "auto"))
+
+    # 4. Core managers
     pm = ProfileManager(config)
-
-    # 3. Create settings window (root not yet shown)
-    settings = SettingsWindow(config, pm)
-    root = settings.init_root()
-
-    # 4. Watchdog stop event
-    watchdog_stop = threading.Event()
-
-    # 5. Stats tracker
     stats = StatsTracker(config)
     stats.start()
-    settings.stats = stats
 
-    # 6. Quit handler
+    hk = HotkeyManager(pm, config)
+    sm = ScheduleManager(pm, config)
+    appdet = AppDetector(config, pm)
+    watchdog_stop = threading.Event()
+    dispatcher = HardwareDispatcher(debounce_ms=40)
+
+    # 5. Twinkle Tray style flyout & system tray
+    flyout = TrayFlyout(pm, config, dispatcher=dispatcher)
+
+    settings_holder = {"win": None}
+
+    def show_settings():
+        win = settings_holder["win"]
+        if win is not None:
+            win.show_window()
+
     def quit_app():
+        # Hide UI immediately so closing never flashes a window
+        flyout.hide()
+        tray.stop()
+        win = settings_holder["win"]
+        if win is not None:
+            win._force_quit = True
+            win.hide()
+            win.close()
+
         watchdog_stop.set()
         appdet.stop()
         stats.stop()
         hk.stop()
         sm.stop()
-        tray.stop()
         display.reset_colour_temperature()
-        root.after(0, root.quit)
+        app.quit()
 
-    # 7. Create and start tray
-    tray = TrayApp(pm, config, on_settings=settings.show, on_quit=quit_app)
+    tray = TrayApp(pm, config, flyout=flyout, on_settings=show_settings, on_quit=quit_app)
+    flyout.settingsRequested.connect(show_settings)
 
-    # Wire callbacks — profile switch updates tray + stats
+    def build_settings_window(pos=None, page_key=None, lang_toast=None):
+        old_win = settings_holder["win"]
+        new_win = SettingsWindow(
+            config, pm, hk=hk, sm=sm, stats=stats, app_detector=appdet
+        )
+        new_win._on_profiles_changed = tray.refresh_profiles
+        new_win._on_debug_changed = lambda _enabled: tray.refresh_debug_state()
+        new_win._on_language_changed = on_language_changed
+        settings_holder["win"] = new_win
+
+        if old_win is not None:
+            if pos is not None:
+                new_win.move(pos)
+            if page_key == "general":
+                new_win.switchTo(new_win.general_page)
+            new_win.show()
+            new_win.raise_()
+            new_win.activateWindow()
+            if lang_toast:
+                new_win.show_info(lang_toast)
+            # Hide and defer destruction of old window (zero flash)
+            old_win._force_quit = True
+            old_win.hide()
+            old_win.deleteLater()
+        return new_win
+
+    def on_language_changed(lang_name):
+        tray.refresh_language()
+        old_win = settings_holder["win"]
+        pos = old_win.pos() if old_win is not None else None
+        toast = i18n.t("general.language_applied", name=lang_name)
+        build_settings_window(pos=pos, page_key="general", lang_toast=toast)
+
+    # Create initial settings window (kept hidden until requested)
+    build_settings_window()
+
+    # 6. Wire thread-safe callbacks from background engines
     def on_switch(profile_name):
         tray.update_tooltip(profile_name)
         stats.on_profile_switch(profile_name)
 
     pm.on_switch = on_switch
-    pm.on_lock_change = lambda locked: tray._update_icon()
-    settings._on_profiles_changed = tray.refresh_profiles
+    pm.on_lock_change = lambda locked: tray.lock_changed_signal.emit(locked)
+
+    def on_update_found(version, url):
+        if version and url:
+            tray.notify_signal.emit(
+                i18n.t("update.tray_title"),
+                i18n.t("update.tray_message", version=version),
+            )
+            win = settings_holder["win"]
+            if win is not None:
+                dlg = UpdateDialog(version, url, win if win.isVisible() else None)
+                dlg.exec()
+
+    tray.update_available_signal.connect(on_update_found)
+
+    # 7. Start tray & background services
     tray.start()
-
-    # 8. Hotkeys
-    hk = HotkeyManager(pm, config)
     hk.start()
-    settings.hk = hk
-
-    # 9. Scheduler
-    sm = ScheduleManager(pm, config)
     sm.start()
-    settings.sm = sm
-
-    # 10. App-aware detection
-    appdet = AppDetector(config, pm)
     appdet.start()
-    settings._app_detector = appdet
 
-    # 11. Watchdog thread (monitor wake recovery)
     watchdog = threading.Thread(target=_run_watchdog, args=(pm, watchdog_stop), daemon=True)
     watchdog.start()
 
-    # 11. Sync auto-start registry with config
-    autostart.sync_autostart(config)
+    run_async(lambda: autostart.sync_autostart(config))
 
-    # 12. Apply last-used profile on startup
-    config.set("profile_lock", False)  # always start unlocked
+    # 8. Apply last-used profile asynchronously (starts unlocked)
+    config.set("profile_lock", False)
     active = config.get_active_profile()
-    pm.switch(active, force=True)
+    run_async(lambda: pm.switch(active, force=True))
 
-    # 12. Safety net: reset gamma on any exit
+    # Safety net: reset gamma on exit (no-op in debug mode)
     atexit.register(display.reset_colour_temperature)
 
-    # 13. First-run check
+    # 9. First-run check dialog (delayed slightly so tray is visible first)
     if not config.get("first_run_complete", False):
-        root.after(500, lambda: _first_run_dialog(root, config))
+        def show_first_run():
+            dlg = FirstRunDialog(config, settings_holder["win"])
+            dlg.exec()
 
-    # 14. Check for updates
-    def on_update_check(version, url):
-        if version and url:
-            root.after(0, lambda: _show_update_notification(root, tray, version, url))
+        QTimer.singleShot(500, show_first_run)
 
-    check_for_update(on_update_check)
+    # 10. Check for updates via thread-safe signal
+    check_for_update(
+        lambda version, url: tray.update_available_signal.emit(version, url)
+        if (version and url)
+        else None
+    )
 
-    # 15. Main loop (blocks until quit)
-    root.mainloop()
+    # 11. Run Qt event loop
+    exit_code = app.exec()
 
-    # Cleanup after mainloop exits
+    # Final cleanup
     watchdog_stop.set()
     appdet.stop()
     stats.stop()
     hk.stop()
     sm.stop()
     display.reset_colour_temperature()
-
-
-def _show_update_notification(root, tray, version, url):
-    """Show update available notification via tray and optional dialog."""
-    import customtkinter as ctk
-    import webbrowser
-
-    # Tray notification
-    try:
-        tray._icon.notify(
-            f"Version {version} is available",
-            "DisplayPal Update"
-        )
-    except Exception:
-        pass
-
-    # Small dialog
-    dialog = ctk.CTkToplevel(root)
-    dialog.title("Update Available")
-    dialog.geometry("360x150")
-    dialog.resizable(False, False)
-    dialog.attributes("-topmost", True)
-
-    ctk.CTkLabel(dialog, text="Update Available",
-                  font=ctk.CTkFont(size=16, weight="bold")).pack(pady=(15, 5))
-    from updater import CURRENT_VERSION
-    ctk.CTkLabel(dialog, text=f"DisplayPal {version} is available.\nYou are running v{CURRENT_VERSION}.",
-                  text_color="gray").pack(pady=(0, 10))
-
-    btnf = ctk.CTkFrame(dialog, fg_color="transparent")
-    btnf.pack(pady=5)
-    ctk.CTkButton(btnf, text="Download", width=100,
-                   command=lambda: (webbrowser.open(url), dialog.destroy())).pack(side="left", padx=5)
-    ctk.CTkButton(btnf, text="Later", width=80, fg_color="gray30",
-                   command=dialog.destroy).pack(side="left", padx=5)
-
-
-def _first_run_dialog(root, config):
-    """Show a first-run welcome dialog with system checks."""
-    import subprocess
-    import customtkinter as ctk
-
-    dialog = ctk.CTkToplevel(root)
-    dialog.title("DisplayPal — Welcome")
-    dialog.geometry("460x440")
-    dialog.resizable(False, False)
-    dialog.attributes("-topmost", True)
-
-    # Branding header
-    from PIL import Image, ImageTk
-    header = ctk.CTkFrame(dialog, fg_color="transparent")
-    header.pack(padx=20, pady=(15, 0))
-    try:
-        logo_path = Path(__file__).parent / "assets" / "mousewheel_logo.png"
-        if logo_path.exists():
-            logo = Image.open(str(logo_path)).convert("RGBA")
-            logo = logo.resize((48, 48), Image.LANCZOS)
-            dialog._logo_img = ImageTk.PhotoImage(logo)
-            ctk.CTkLabel(header, image=dialog._logo_img, text="").pack(side="left", padx=(0, 12))
-    except Exception:
-        pass
-    title_frame = ctk.CTkFrame(header, fg_color="transparent")
-    title_frame.pack(side="left")
-    ctk.CTkLabel(title_frame, text="DisplayPal",
-                  font=ctk.CTkFont(size=18, weight="bold")).pack(anchor="w")
-    ctk.CTkLabel(title_frame, text="by MouseWheel Digital",
-                  text_color="gray", font=ctk.CTkFont(size=12)).pack(anchor="w")
-
-    ctk.CTkLabel(dialog, text="Running system checks...",
-                  text_color="gray").pack(padx=20, pady=(8, 8))
-
-    results_frame = ctk.CTkFrame(dialog)
-    results_frame.pack(padx=15, pady=5, fill="both", expand=True)
-
-    checks = []
-
-    # DDC/CI check
-    ddc_ok, ddc_msg = display.check_ddc_available()
-    if ddc_ok:
-        checks.append(("DDC/CI Monitor", ddc_msg, "green"))
-    else:
-        checks.append(("DDC/CI Monitor", ddc_msg, "orange"))
-
-    # Refresh rates
-    rates = display.get_available_refresh_rates()
-    if rates:
-        checks.append(("Refresh Rates", f"Available: {', '.join(str(r) for r in rates)} Hz", "green"))
-    else:
-        checks.append(("Refresh Rates", "Could not enumerate", "gray"))
-
-    # f.lux check
-    flux_running = False
-    try:
-        result = subprocess.run(
-            ["tasklist", "/FI", "IMAGENAME eq flux.exe"],
-            capture_output=True, text=True, timeout=5
-        )
-        if "flux.exe" in result.stdout.lower():
-            flux_running = True
-    except Exception:
-        pass
-
-    if flux_running:
-        checks.append(("f.lux", "Running — please close f.lux to avoid conflicts.\n"
-                        "DisplayPal replaces f.lux for colour temperature.", "orange"))
-    else:
-        checks.append(("f.lux", "Not running (good)", "green"))
-
-    # Location check
-    sun_config = config.get("sun_schedule", {})
-    lat = sun_config.get("latitude", 0)
-    lon = sun_config.get("longitude", 0)
-    if lat == 0 and lon == 0:
-        checks.append(("Location", "Not set — go to Settings > Schedule > Detect\n"
-                        "to enable sunrise/sunset auto-switching", "orange"))
-    else:
-        checks.append(("Location", f"Set to {lat}, {lon}", "green"))
-
-    for name, msg, colour in checks:
-        row = ctk.CTkFrame(results_frame, fg_color="transparent")
-        row.pack(fill="x", padx=10, pady=3)
-        indicator = "OK" if colour == "green" else "!"
-        ctk.CTkLabel(row, text=indicator, width=25,
-                      text_color=colour, font=ctk.CTkFont(weight="bold")).pack(side="left")
-        ctk.CTkLabel(row, text=f"{name}: {msg}", anchor="w",
-                      wraplength=380, justify="left").pack(side="left", padx=5)
-
-    ctk.CTkLabel(dialog, text="Tip: Right-click the tray icon to switch profiles\n"
-                  "or press Ctrl+Alt+1/2/3 for quick switching.",
-                  text_color="gray", justify="center").pack(padx=20, pady=(5, 2))
-
-    def close():
-        config.set("first_run_complete", True)
-        dialog.destroy()
-
-    ctk.CTkButton(dialog, text="Got it!", width=120, command=close).pack(pady=(5, 5))
-
-    ctk.CTkLabel(dialog, text="mousewheeldigital.com",
-                  text_color="gray", font=ctk.CTkFont(size=10)).pack(pady=(0, 10))
+    sys.exit(exit_code)
 
 
 if __name__ == "__main__":

@@ -84,8 +84,9 @@ class StatsTracker:
 
     def format_duration(self, seconds):
         """Format seconds into human-readable duration."""
+        from i18n import t
         hours = seconds // 3600
         minutes = (seconds % 3600) // 60
         if hours > 0:
-            return f"{hours}h {minutes}m"
-        return f"{minutes}m"
+            return t("stats.duration_hm", hours=hours, minutes=minutes)
+        return t("stats.duration_m", minutes=minutes)

@@ -1,911 +1,1378 @@
 """
-DisplayPal — Settings Window
-customtkinter tabbed settings UI.
+DisplayPal — Twinkle Tray Style Settings Window
+Built with PySide6-Fluent-Widgets (FluentWindow, WinUI 3 cards, light/dark/mica themes).
+All hardware operations, hotkey reloads, and network lookups run asynchronously.
 """
 
+import json
 import threading
-import customtkinter as ctk
-import display
+import urllib.request
+from pathlib import Path
+
+from PySide6.QtCore import Qt, QTimer, Signal
+from PySide6.QtGui import QIcon, QPixmap
+from PySide6.QtWidgets import (
+    QApplication,
+    QHBoxLayout,
+    QLabel,
+    QProgressBar,
+    QVBoxLayout,
+    QWidget,
+)
+from qfluentwidgets import (
+    BodyLabel,
+    CaptionLabel,
+    CardWidget,
+    ComboBox,
+    FluentIcon as FIF,
+    FluentWindow,
+    InfoBar,
+    InfoBarPosition,
+    LineEdit,
+    MessageBoxBase,
+    NavigationItemPosition,
+    PrimaryPushButton,
+    PushButton,
+    ScrollArea,
+    SegmentedWidget,
+    StrongBodyLabel,
+    SubtitleLabel,
+    TitleLabel,
+    Theme,
+    setTheme,
+)
+
 import autostart
+import display
+from config import DEFAULTS
+from i18n import get_available_languages, load_language, t, t_profile
+from ui.dialogs import UpdateDialog
+from ui.fluent_components import (
+    ComboRowCard,
+    DebugBanner,
+    ExpandableRowCard,
+    SettingRowCard,
+    SliderRowCard,
+    SwitchRowCard,
+    safe_icon,
+)
+from ui.workers import HardwareDispatcher, run_async
+from updater import CURRENT_VERSION, check_for_update
 
 
-class SettingsWindow:
-    def __init__(self, config, profile_manager):
-        self.config = config
-        self.pm = profile_manager
-        self.hk = None   # HotkeyManager — wired after construction
-        self.sm = None   # ScheduleManager — wired after construction
-        self.stats = None  # StatsTracker — wired after construction
-        self._root = None
-        self._window = None
+def apply_global_theme(theme_str):
+    """Apply Light, Dark, or Follow System theme globally."""
+    mapping = {
+        "auto": Theme.AUTO,
+        "light": Theme.LIGHT,
+        "dark": Theme.DARK,
+    }
+    setTheme(mapping.get(theme_str, Theme.AUTO))
 
-    def init_root(self):
-        """Create the hidden root window. Must be called on main thread."""
-        ctk.set_appearance_mode("dark")
-        ctk.set_default_color_theme("blue")
-        self._root = ctk.CTk()
-        self._root.withdraw()
-        self._root.title("DisplayPal")
-        return self._root
 
-    def show(self):
-        """Show the settings window. Safe to call from any thread."""
-        if self._root:
-            self._root.after(0, self._create_or_focus)
+class _NewProfileDialog(MessageBoxBase):
+    """Fluent modal input dialog for creating a custom profile."""
 
-    def _load_header_logo(self, parent):
-        """Load MouseWheel Digital logo into the settings header."""
-        from pathlib import Path
-        from PIL import Image, ImageTk
-        logo_path = Path(__file__).parent.parent / "assets" / "mousewheel_logo.png"
-        try:
-            if logo_path.exists():
-                logo = Image.open(str(logo_path)).convert("RGBA")
-                logo = logo.resize((32, 32), Image.LANCZOS)
-                self._header_logo_img = ImageTk.PhotoImage(logo)
-                ctk.CTkLabel(parent, image=self._header_logo_img, text="").pack(side="left", padx=(5, 8))
-            ctk.CTkLabel(parent, text="DisplayPal",
-                          font=ctk.CTkFont(size=16, weight="bold")).pack(side="left")
-            ctk.CTkLabel(parent, text="by MouseWheel Digital",
-                          text_color="gray", font=ctk.CTkFont(size=11)).pack(side="left", padx=(8, 0))
-        except Exception:
-            ctk.CTkLabel(parent, text="DisplayPal",
-                          font=ctk.CTkFont(size=16, weight="bold")).pack(side="left", padx=5)
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.widget.setMinimumWidth(340)
+        self.viewLayout.addWidget(SubtitleLabel(t("profiles.new_profile_title"), self))
+        self.viewLayout.addWidget(CaptionLabel(t("profiles.new_profile_prompt"), self))
+        self.name_edit = LineEdit(self)
+        self.name_edit.setPlaceholderText(t("profiles.new_profile_prompt"))
+        self.viewLayout.addWidget(self.name_edit)
+        self.yesButton.setText(t("common.ok"))
+        self.cancelButton.setText(t("common.cancel"))
 
-    def _create_or_focus(self):
-        """Create the settings window or focus it if already open."""
-        if self._window and self._window.winfo_exists():
-            self._window.focus_force()
-            self._window.lift()
-            return
-        self._create_window()
+    def get_name(self):
+        return self.name_edit.text().strip()
 
-    def _create_window(self):
-        """Build the settings window."""
-        self._window = ctk.CTkToplevel(self._root)
-        self._window.title("DisplayPal — Settings")
-        self._window.geometry("580x650")
-        self._window.resizable(False, False)
-        self._window.attributes("-topmost", True)
-        self._window.after(200, lambda: self._window.attributes("-topmost", False))
 
-        # Branding header
-        header = ctk.CTkFrame(self._window, height=40, fg_color="transparent")
-        header.pack(padx=10, pady=(8, 0), fill="x")
-        self._load_header_logo(header)
+class _BaseSettingsPage(ScrollArea):
+    """Base scrollable page with Twinkle Tray style title header & optional debug banner."""
 
-        # Tabs
-        tabs = ctk.CTkTabview(self._window, width=490, height=430)
-        tabs.pack(padx=10, pady=(0, 10), fill="both", expand=True)
+    def __init__(self, object_name, title_text, subtitle_text="", parent=None):
+        super().__init__(parent)
+        self.setObjectName(object_name)
+        self.setWidgetResizable(True)
+        self.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        if hasattr(self, "enableTransparentBackground"):
+            try:
+                self.enableTransparentBackground()
+            except Exception:
+                pass
 
-        self._build_profiles_tab(tabs.add("Profiles"))
-        self._build_schedule_tab(tabs.add("Schedule"))
-        self._build_apps_tab(tabs.add("Apps"))
-        self._build_general_tab(tabs.add("General"))
-        self._build_stats_tab(tabs.add("Stats"))
-        self._build_about_tab(tabs.add("About"))
+        self.container = QWidget(self)
+        self.v_layout = QVBoxLayout(self.container)
+        self.v_layout.setContentsMargins(36, 28, 36, 36)
+        self.v_layout.setSpacing(12)
+        self.setWidget(self.container)
 
-    # ── Profiles Tab ───────────────────────────────────────
+        self.debug_banner = DebugBanner(self.container)
+        self.debug_banner.setVisible(display.is_debug_mode())
+        self.v_layout.addWidget(self.debug_banner)
 
-    def _build_profiles_tab(self, tab):
-        self._profile_widgets = {}
-        self._profiles_tab = tab
+        self.page_title = TitleLabel(title_text, self.container)
+        self.v_layout.addWidget(self.page_title)
 
-        # Top row: profile selector + add/delete buttons
-        top = ctk.CTkFrame(tab, fg_color="transparent")
-        top.pack(padx=10, pady=(10, 0), fill="x")
+        if subtitle_text:
+            self.page_subtitle = CaptionLabel(subtitle_text, self.container)
+            self.page_subtitle.setWordWrap(True)
+            self.page_subtitle.setTextColor("#666666", "#B0B0B0")
+            self.v_layout.addWidget(self.page_subtitle)
 
-        self._selector_frame = ctk.CTkFrame(top, fg_color="transparent")
-        self._selector_frame.pack(side="left", fill="x", expand=True)
+        self.v_layout.addSpacing(4)
 
-        names = self.pm.get_profile_names()
-        self._selected_profile = ctk.StringVar(value=names[0] if names else "Work")
+    def sync_debug_banner(self):
+        self.debug_banner.setVisible(display.is_debug_mode())
 
-        self._profile_selector = ctk.CTkSegmentedButton(
-            self._selector_frame, values=names, variable=self._selected_profile,
-            command=self._on_profile_selected
+
+class _GeneralPage(_BaseSettingsPage):
+    def __init__(self, win):
+        super().__init__("generalPage", t("settings.tabs.general"), parent=win)
+        self.win = win
+
+        # Autostart
+        self.autostart_card = SwitchRowCard(
+            t("general.start_windows"),
+            t("general.start_windows_desc"),
+            checked=win.config.get("auto_start", False),
+            parent=self.container,
         )
-        self._profile_selector.pack(fill="x")
+        self.autostart_card.toggled.connect(self._on_autostart)
+        self.v_layout.addWidget(self.autostart_card)
 
-        btn_frame = ctk.CTkFrame(top, fg_color="transparent")
-        btn_frame.pack(side="right", padx=(5, 0))
-        ctk.CTkButton(btn_frame, text="+", width=30, command=self._add_profile).pack(side="left", padx=1)
-        ctk.CTkButton(btn_frame, text="-", width=30, fg_color="firebrick",
-                       command=self._delete_profile).pack(side="left", padx=1)
-
-        # Brightness
-        ctk.CTkLabel(tab, text="Brightness", anchor="w").pack(padx=15, pady=(10, 0), anchor="w")
-        bf = ctk.CTkFrame(tab, fg_color="transparent")
-        bf.pack(padx=10, fill="x")
-
-        self._brightness_var = ctk.IntVar(value=70)
-        self._brightness_label = ctk.CTkLabel(bf, text="70%", width=45)
-        self._brightness_label.pack(side="right", padx=5)
-        self._brightness_slider = ctk.CTkSlider(
-            bf, from_=0, to=100, variable=self._brightness_var,
-            command=self._on_brightness_change
+        # Notifications
+        self.notif_card = SwitchRowCard(
+            t("general.notifications"),
+            t("general.notifications_desc"),
+            checked=win.config.get("notifications_enabled", True),
+            parent=self.container,
         )
-        self._brightness_slider.pack(side="left", fill="x", expand=True, padx=5)
+        self.notif_card.toggled.connect(lambda v: win.config.set("notifications_enabled", v))
+        self.v_layout.addWidget(self.notif_card)
 
-        # Colour temperature
-        ctk.CTkLabel(tab, text="Colour Temperature", anchor="w").pack(padx=15, pady=(10, 0), anchor="w")
-        cf = ctk.CTkFrame(tab, fg_color="transparent")
-        cf.pack(padx=10, fill="x")
-
-        self._temp_var = ctk.IntVar(value=6500)
-        self._temp_label = ctk.CTkLabel(cf, text="6500K", width=55)
-        self._temp_label.pack(side="right", padx=5)
-        self._temp_slider = ctk.CTkSlider(
-            cf, from_=1200, to=6500, variable=self._temp_var,
-            command=self._on_temp_change
+        # Ambient mode
+        self.ambient_card = SwitchRowCard(
+            t("general.ambient"),
+            t("general.ambient_desc"),
+            checked=win.config.get("ambient_mode", False),
+            parent=self.container,
         )
-        self._temp_slider.pack(side="left", fill="x", expand=True, padx=5)
+        self.ambient_card.toggled.connect(lambda v: win.config.set("ambient_mode", v))
+        self.v_layout.addWidget(self.ambient_card)
 
-        # Refresh rate
-        ctk.CTkLabel(tab, text="Refresh Rate", anchor="w").pack(padx=15, pady=(10, 0), anchor="w")
-        rf = ctk.CTkFrame(tab, fg_color="transparent")
-        rf.pack(padx=10, fill="x")
+        # Language
+        langs = get_available_languages()
+        self._lang_names = [name for _, name in langs]
+        self._lang_codes = [code for code, _ in langs]
+        cur_code = win.config.get("language", "en")
+        cur_lang_name = next((name for code, name in langs if code == cur_code), self._lang_names[0])
+        self.lang_card = ComboRowCard(
+            t("general.language"),
+            items=self._lang_names,
+            current=cur_lang_name,
+            width=180,
+            parent=self.container,
+        )
+        self.lang_card.combo.currentTextChanged.connect(self._on_lang_change)
+        self.v_layout.addWidget(self.lang_card)
 
-        available_rates = display.get_available_refresh_rates()
-        rate_options = ["No change"] + [f"{r} Hz" for r in available_rates]
-        self._refresh_var = ctk.StringVar(value="No change")
-        ctk.CTkOptionMenu(rf, values=rate_options, variable=self._refresh_var,
-                           width=120).pack(side="left", padx=5)
+        # Theme (Twinkle Tray style)
+        self._theme_items = [
+            ("auto", t("general.theme_auto")),
+            ("light", t("general.theme_light")),
+            ("dark", t("general.theme_dark")),
+        ]
+        cur_theme = win.config.get("theme", "auto")
+        cur_theme_label = next((lbl for code, lbl in self._theme_items if code == cur_theme), self._theme_items[0][1])
+        self.theme_card = ComboRowCard(
+            t("general.theme"),
+            items=[lbl for _, lbl in self._theme_items],
+            current=cur_theme_label,
+            width=180,
+            parent=self.container,
+        )
+        self.theme_card.combo.currentTextChanged.connect(self._on_theme_change)
+        self.v_layout.addWidget(self.theme_card)
 
-        # Hotkey
-        ctk.CTkLabel(tab, text="Hotkey", anchor="w").pack(padx=15, pady=(10, 0), anchor="w")
-        hf = ctk.CTkFrame(tab, fg_color="transparent")
-        hf.pack(padx=10, fill="x")
+        # Mica blur toggle
+        self.mica_card = SwitchRowCard(
+            t("general.mica"),
+            t("general.mica_desc"),
+            checked=win.config.get("mica_enabled", False),
+            parent=self.container,
+        )
+        self.mica_card.toggled.connect(self._on_mica_toggle)
+        self.v_layout.addWidget(self.mica_card)
 
-        self._hotkey_var = ctk.StringVar(value="")
-        self._hotkey_entry = ctk.CTkEntry(hf, textvariable=self._hotkey_var, width=200)
-        self._hotkey_entry.pack(side="left", padx=5)
+        # Debug mode toggle
+        self.debug_card = SwitchRowCard(
+            t("general.debug_mode"),
+            t("general.debug_mode_desc"),
+            checked=display.is_debug_mode(),
+            parent=self.container,
+        )
+        self.debug_card.toggled.connect(win.set_debug_mode)
+        self.v_layout.addWidget(self.debug_card)
 
-        self._record_btn = ctk.CTkButton(hf, text="Record", width=80,
-                                          command=self._record_hotkey)
-        self._record_btn.pack(side="left", padx=5)
+        # Transition speed (debounced save)
+        ms = int(win.config.get("transition_ms", 0))
+        self.transition_card = SliderRowCard(
+            t("general.transition"),
+            minimum=0,
+            maximum=2000,
+            value=ms,
+            suffix=" ms",
+            icon=safe_icon("SPEED_HIGH", FIF.SYNC),
+            parent=self.container,
+        )
+        self._update_transition_label(ms)
+        self._transition_timer = QTimer(self)
+        self._transition_timer.setSingleShot(True)
+        self._transition_timer.setInterval(200)
+        self._transition_timer.timeout.connect(
+            lambda: win.config.set("transition_ms", self.transition_card.value())
+        )
+        self.transition_card.valueChanged.connect(self._on_transition_change)
+        self.v_layout.addWidget(self.transition_card)
 
-        # Buttons
-        btnf = ctk.CTkFrame(tab, fg_color="transparent")
-        btnf.pack(padx=10, pady=15, fill="x")
+        # Current Status card (async refresh)
+        status_card = CardWidget(self.container)
+        status_card.setBorderRadius(8)
+        s_layout = QVBoxLayout(status_card)
+        s_layout.setContentsMargins(20, 14, 20, 14)
+        s_layout.setSpacing(8)
+        s_head = QHBoxLayout()
+        s_head.addWidget(StrongBodyLabel(t("general.status"), status_card))
+        s_head.addStretch(1)
+        self._refresh_status_btn = PushButton(t("general.refresh_status"), status_card)
+        self._refresh_status_btn.clicked.connect(self.refresh_status_async)
+        s_head.addWidget(self._refresh_status_btn)
+        s_layout.addLayout(s_head)
 
-        ctk.CTkButton(btnf, text="Apply Now", width=100,
-                       command=self._apply_preview).pack(side="left", padx=5)
-        ctk.CTkButton(btnf, text="Save", width=100,
-                       command=self._save_profile).pack(side="left", padx=5)
+        self._status_body = CaptionLabel(t("common.loading"), status_card)
+        self._status_body.setWordWrap(True)
+        s_layout.addWidget(self._status_body)
+        self.v_layout.addWidget(status_card)
 
-        btnf2 = ctk.CTkFrame(tab, fg_color="transparent")
-        btnf2.pack(padx=10, fill="x")
-        ctk.CTkButton(btnf2, text="Revert to Default", width=130, fg_color="gray30",
-                       command=self._revert_profile).pack(side="left", padx=5)
-        ctk.CTkButton(btnf2, text="Restore All Defaults", width=140, fg_color="gray30",
-                       command=self._restore_all_defaults).pack(side="left", padx=5)
+        self.v_layout.addStretch(1)
+        self.refresh_status_async()
 
-        # Status
-        self._profile_status = ctk.CTkLabel(tab, text="", text_color="gray")
-        self._profile_status.pack(padx=15, anchor="w")
+    def _on_autostart(self, enabled):
+        self.win.config.set("auto_start", enabled)
+        run_async(lambda: autostart.sync_autostart(self.win.config))
 
-        # Load first profile
-        self._on_profile_selected(self._selected_profile.get())
-
-    def _on_profile_selected(self, name):
-        """Load profile values into the editor widgets."""
-        profile = self.config.get_profile(name)
-        if profile:
-            self._brightness_var.set(profile.get("brightness", 70))
-            self._brightness_label.configure(text=f"{profile.get('brightness', 70)}%")
-            self._temp_var.set(profile.get("colour_temp", 6500))
-            self._temp_label.configure(text=f"{profile.get('colour_temp', 6500)}K")
-            self._hotkey_var.set(profile.get("hotkey", ""))
-            rr = profile.get("refresh_rate", 0)
-            self._refresh_var.set(f"{rr} Hz" if rr > 0 else "No change")
-
-    def _on_brightness_change(self, value):
-        self._brightness_label.configure(text=f"{int(value)}%")
-
-    def _on_temp_change(self, value):
-        self._temp_label.configure(text=f"{int(value)}K")
-
-    def _revert_profile(self):
-        """Revert the selected profile to factory defaults."""
-        from config import DEFAULTS
-        name = self._selected_profile.get()
-        default_profile = DEFAULTS["profiles"].get(name)
-        if default_profile:
-            self.config.set_profile(name, dict(default_profile))
-            self._on_profile_selected(name)
-            self._profile_status.configure(text=f"Reverted {name} to defaults")
-
-    def _add_profile(self):
-        """Add a new custom profile via dialog."""
-        dialog = ctk.CTkInputDialog(text="Enter profile name:", title="New Profile")
-        name = dialog.get_input()
-        if not name or not name.strip():
+    def _on_lang_change(self, name):
+        idx = self._lang_names.index(name) if name in self._lang_names else 0
+        code = self._lang_codes[idx]
+        if code == self.win.config.get("language", "en"):
             return
-        name = name.strip()
-        # Check for duplicate
-        if self.config.get_profile(name):
-            self._profile_status.configure(text=f"Profile '{name}' already exists")
+        self.win.config.set("language", code)
+        load_language(code)
+        if self.win._on_language_changed:
+            QTimer.singleShot(10, lambda: self.win._on_language_changed(name))
+
+    def _on_theme_change(self, label):
+        code = next((c for c, lbl in self._theme_items if lbl == label), "auto")
+        self.win.config.set("theme", code)
+        apply_global_theme(code)
+
+    def _on_mica_toggle(self, enabled):
+        self.win.config.set("mica_enabled", enabled)
+        self.win.apply_mica(enabled)
+
+    def _update_transition_label(self, ms):
+        if ms == 0:
+            self.transition_card.value_label.setText(t("general.instant"))
+        else:
+            self.transition_card.value_label.setText(f"{ms} ms")
+
+    def _on_transition_change(self, ms):
+        self._update_transition_label(ms)
+        self._transition_timer.start()
+
+    def refresh_status_async(self):
+        def fetch():
+            return (
+                self.win.pm.get_active(),
+                display.get_brightness(),
+                display.get_colour_temperature(),
+                display.get_refresh_rate(),
+                display.get_monitor_count(),
+                self.win.pm.is_locked(),
+                display.is_dimmed(),
+                self.win.config.get("ambient_mode", False),
+            )
+
+        def apply(data):
+            if not data:
+                return
+            active, b, k, rr, monitors, locked, dimmed, ambient = data
+            b_str = f"{b}%" if b is not None else t("general.unknown")
+            r_str = f"{rr} Hz" if rr else t("general.unknown")
+            flags = []
+            if locked:
+                flags.append(t("general.locked"))
+            if dimmed:
+                flags.append(t("general.dimmed"))
+            if ambient:
+                flags.append(t("general.ambient_label"))
+            flag_str = f" [{' | '.join(flags)}]" if flags else ""
+            mon_str = (
+                t("general.monitors", count=monitors)
+                if monitors > 1
+                else t("general.monitor_single")
+            )
+            text = "\n".join([
+                f"{t('general.profile', name=t_profile(active))}{flag_str}",
+                t("general.status_brightness", value=b_str),
+                t("general.status_colour_temp", kelvin=k),
+                t("general.status_refresh_rate", value=r_str),
+                t("general.status_monitors", value=mon_str),
+            ])
+            try:
+                self._status_body.setText(text)
+            except RuntimeError:
+                pass
+
+        run_async(fetch, on_result=apply)
+
+
+class _ProfilesPage(_BaseSettingsPage):
+    hotkeyRecorded = Signal(str)
+
+    def __init__(self, win):
+        super().__init__(
+            "profilesPage",
+            t("settings.tabs.profiles"),
+            t("profiles.subtitle"),
+            parent=win,
+        )
+        self.win = win
+        self._current_key = None
+        self._refresh_rates_loaded = False
+
+        # Selector bar
+        sel_card = CardWidget(self.container)
+        sel_card.setBorderRadius(8)
+        sel_layout = QHBoxLayout(sel_card)
+        sel_layout.setContentsMargins(16, 12, 16, 12)
+        sel_layout.setSpacing(8)
+
+        self.segmented = SegmentedWidget(sel_card)
+        sel_layout.addWidget(self.segmented, 1)
+
+        add_btn = PushButton(safe_icon("ADD", FIF.ADD), t("profiles.add"), sel_card)
+        add_btn.clicked.connect(self._add_profile)
+        sel_layout.addWidget(add_btn)
+
+        del_btn = PushButton(safe_icon("DELETE", FIF.DELETE), t("profiles.delete"), sel_card)
+        del_btn.clicked.connect(self._delete_profile)
+        sel_layout.addWidget(del_btn)
+        self.v_layout.addWidget(sel_card)
+
+        # Brightness slider card
+        self.brightness_card = SliderRowCard(
+            t("profiles.brightness"),
+            0, 100, 70, suffix="%",
+            icon=safe_icon("BRIGHTNESS", FIF.BRIGHTNESS),
+            parent=self.container,
+        )
+        self.v_layout.addWidget(self.brightness_card)
+
+        # Colour temperature slider card
+        self.temp_card = SliderRowCard(
+            t("profiles.colour_temp"),
+            1200, 6500, 6500, suffix="K",
+            icon=safe_icon("CONSTRACT", FIF.CONSTRACT),
+            parent=self.container,
+        )
+        self.v_layout.addWidget(self.temp_card)
+
+        # Refresh rate (async populated so opening window never blocks)
+        self.refresh_card = ComboRowCard(
+            t("profiles.refresh_rate"),
+            items=[t("profiles.no_change")],
+            current=t("profiles.no_change"),
+            width=180,
+            parent=self.container,
+        )
+        self.v_layout.addWidget(self.refresh_card)
+
+        # Hotkey card
+        hk_card = SettingRowCard(t("profiles.hotkey"), parent=self.container)
+        self.hotkey_edit = LineEdit(hk_card)
+        self.hotkey_edit.setFixedWidth(180)
+        hk_card.add_control(self.hotkey_edit)
+        self.record_btn = PushButton(t("profiles.record"), hk_card)
+        self.record_btn.clicked.connect(self._record_hotkey)
+        hk_card.add_control(self.record_btn)
+        self.v_layout.addWidget(hk_card)
+
+        self.hotkeyRecorded.connect(self._finish_record)
+
+        # Action buttons
+        actions = QHBoxLayout()
+        actions.setSpacing(8)
+        apply_btn = PushButton(t("profiles.apply_now"), self.container)
+        apply_btn.clicked.connect(self._apply_preview)
+        actions.addWidget(apply_btn)
+
+        save_btn = PrimaryPushButton(t("profiles.save"), self.container)
+        save_btn.clicked.connect(self._save_profile)
+        actions.addWidget(save_btn)
+
+        actions.addStretch(1)
+
+        revert_btn = PushButton(t("profiles.revert"), self.container)
+        revert_btn.clicked.connect(self._revert_profile)
+        actions.addWidget(revert_btn)
+
+        restore_btn = PushButton(t("profiles.restore_all"), self.container)
+        restore_btn.clicked.connect(self._restore_all_defaults)
+        actions.addWidget(restore_btn)
+        self.v_layout.addLayout(actions)
+
+        self.v_layout.addStretch(1)
+
+        self._rebuild_selector()
+        self._load_refresh_rates_async()
+
+    def _load_refresh_rates_async(self):
+        def fetch():
+            return display.get_available_refresh_rates()
+
+        def apply(rates):
+            try:
+                no_change = t("profiles.no_change")
+                options = [no_change] + [f"{r} Hz" for r in (rates or [])]
+                self.refresh_card.combo.clear()
+                self.refresh_card.combo.addItems(options)
+                self._refresh_rates_loaded = True
+                if self._current_key:
+                    self._load_profile_into_ui(self._current_key)
+            except RuntimeError:
+                pass
+
+        run_async(fetch, on_result=apply)
+
+    def _rebuild_selector(self, select_key=None):
+        self.segmented.clear()
+        keys = self.win.pm.get_profile_names()
+        if not keys:
             return
-        # Create with sensible defaults
-        new_profile = {"brightness": 70, "colour_temp": 6500, "hotkey": "", "refresh_rate": 0}
-        self.config.set_profile(name, new_profile)
-        self._rebuild_selector(name)
-        if self.hk:
-            self.hk.reload()
-        self._profile_status.configure(text=f"Created profile '{name}'")
+        for key in keys:
+            self.segmented.addItem(
+                routeKey=key,
+                text=t_profile(key),
+                onClick=lambda checked=False, k=key: self._select_profile(k),
+            )
+        target = select_key if (select_key and select_key in keys) else keys[0]
+        self.segmented.setCurrentItem(target)
+        self._select_profile(target)
 
-    def _delete_profile(self):
-        """Delete the selected profile."""
-        name = self._selected_profile.get()
-        profiles = self.config.get_all_profiles()
-        # Must keep at least one profile
-        if len(profiles) <= 1:
-            self._profile_status.configure(text="Cannot delete the last profile")
+    def _select_profile(self, key):
+        self._current_key = key
+        self._load_profile_into_ui(key)
+
+    def _load_profile_into_ui(self, key):
+        profile = self.win.config.get_profile(key)
+        if not profile:
             return
-        # Remove from config
-        if name in profiles:
-            del profiles[name]
-            self.config.set("profiles", profiles)
-        # If active profile was deleted, switch to first remaining
-        if self.pm.get_active() == name:
-            first = list(profiles.keys())[0]
-            self.pm.switch(first, force=True)
-        # Rebuild selector
-        remaining = list(profiles.keys())
-        self._rebuild_selector(remaining[0] if remaining else "Work")
-        if self.hk:
-            self.hk.reload()
-        self._profile_status.configure(text=f"Deleted profile '{name}'")
-
-    def _restore_all_defaults(self):
-        """Restore all built-in profiles to factory defaults (keeps custom profiles)."""
-        from config import DEFAULTS
-        profiles = self.config.get_all_profiles()
-        for name, default_profile in DEFAULTS["profiles"].items():
-            profiles[name] = dict(default_profile)
-        self.config.set("profiles", profiles)
-        self._rebuild_selector(self._selected_profile.get())
-        if self.hk:
-            self.hk.reload()
-        self._profile_status.configure(text="Restored all default profiles")
-
-    def _rebuild_selector(self, select_name=None):
-        """Rebuild the profile selector with current profiles."""
-        names = self.pm.get_profile_names()
-        self._profile_selector.configure(values=names)
-        if select_name and select_name in names:
-            self._selected_profile.set(select_name)
-        elif names:
-            self._selected_profile.set(names[0])
-        self._on_profile_selected(self._selected_profile.get())
-        # Notify tray to rebuild its icons/menu
-        if hasattr(self, '_on_profiles_changed') and self._on_profiles_changed:
-            self._on_profiles_changed()
+        self.brightness_card.setValue(profile.get("brightness", 70))
+        self.temp_card.setValue(profile.get("colour_temp", 6500))
+        self.hotkey_edit.setText(profile.get("hotkey", ""))
+        rr = profile.get("refresh_rate", 0)
+        label = f"{rr} Hz" if rr > 0 else t("profiles.no_change")
+        if self.refresh_card.combo.findText(label) >= 0:
+            self.refresh_card.combo.setCurrentText(label)
+        else:
+            self.refresh_card.combo.setCurrentText(t("profiles.no_change"))
 
     def _apply_preview(self):
-        """Preview current slider values without saving."""
-        b = int(self._brightness_var.get())
-        k = int(self._temp_var.get())
-        threading.Thread(target=self.pm.apply_preview, args=(b, k), daemon=True).start()
-        self._profile_status.configure(text=f"Preview: {b}% brightness, {k}K")
+        b = self.brightness_card.value()
+        k = self.temp_card.value()
+        run_async(lambda: self.win.pm.apply_preview(b, k))
+        self.win.show_info(t("profiles.preview", brightness=b, kelvin=k))
 
     def _save_profile(self):
-        """Save current values to the selected profile."""
-        name = self._selected_profile.get()
-        rr_str = self._refresh_var.get()
-        rr = int(rr_str.replace(" Hz", "")) if rr_str != "No change" else 0
+        if not self._current_key:
+            return
+        name = self._current_key
+        rr_str = self.refresh_card.combo.currentText()
+        rr = int(rr_str.replace(" Hz", "")) if rr_str != t("profiles.no_change") else 0
         profile = {
-            "brightness": int(self._brightness_var.get()),
-            "colour_temp": int(self._temp_var.get()),
-            "hotkey": self._hotkey_var.get().strip(),
+            "brightness": self.brightness_card.value(),
+            "colour_temp": self.temp_card.value(),
+            "hotkey": self.hotkey_edit.text().strip(),
             "refresh_rate": rr,
         }
-        self.config.set_profile(name, profile)
+        self.win.config.set_profile(name, profile)
 
-        # Reload hotkeys if they changed
-        if self.hk:
-            self.hk.reload()
+        # Background reload so Save never freezes UI
+        hk = self.win.hk
+        is_active = (name == self.win.pm.get_active())
+        def bg_sync():
+            if hk:
+                hk.reload()
+            if is_active:
+                self.win.pm.switch(name)
+        run_async(bg_sync)
 
-        # If this is the active profile, apply immediately
-        if name == self.pm.get_active():
-            threading.Thread(target=self.pm.switch, args=(name,), daemon=True).start()
+        self.win.notify_profiles_changed()
+        self.win.show_info(t("profiles.saved", name=t_profile(name)))
 
-        self._profile_status.configure(text=f"Saved {name} profile")
+    def _add_profile(self):
+        dlg = _NewProfileDialog(self.win)
+        if not dlg.exec():
+            return
+        name = dlg.get_name()
+        if not name:
+            return
+        if self.win.config.get_profile(name) or any(
+            t_profile(k) == name for k in self.win.pm.get_profile_names()
+        ):
+            self.win.show_warning(t("profiles.already_exists", name=name))
+            return
+        new_profile = {"brightness": 70, "colour_temp": 6500, "hotkey": "", "refresh_rate": 0}
+        self.win.config.set_profile(name, new_profile)
+        self._rebuild_selector(name)
+        self.win.notify_profiles_changed()
+        if self.win.hk:
+            hk = self.win.hk
+            run_async(hk.reload)
+        self.win.show_info(t("profiles.created", name=name))
+
+    def _delete_profile(self):
+        """Instant non-blocking profile deletion (hardware switch & hotkey reload run async)."""
+        if not self._current_key:
+            return
+        name = self._current_key
+        profiles = self.win.config.get_all_profiles()
+        if len(profiles) <= 1:
+            self.win.show_warning(t("profiles.cannot_delete_last"))
+            return
+        if name in profiles:
+            del profiles[name]
+            self.win.config.set("profiles", profiles)
+
+        remaining = list(profiles.keys())
+        next_key = remaining[0]
+        was_active = (self.win.pm.get_active() == name)
+
+        # Update active_profile immediately in config so UI stays consistent
+        if was_active:
+            self.win.config.set_active_profile(next_key)
+
+        # Update UI immediately — zero lag!
+        self._rebuild_selector(next_key)
+        self.win.notify_profiles_changed()
+        self.win.show_info(t("profiles.deleted", name=t_profile(name)))
+
+        # Perform hardware switch & hotkey reload in background thread
+        hk = self.win.hk
+        def bg_cleanup():
+            if was_active:
+                self.win.pm.switch(next_key, force=True)
+            if hk:
+                hk.reload()
+        run_async(bg_cleanup)
+
+    def _revert_profile(self):
+        if not self._current_key:
+            return
+        name = self._current_key
+        default_profile = DEFAULTS["profiles"].get(name)
+        if default_profile:
+            self.win.config.set_profile(name, dict(default_profile))
+            self._load_profile_into_ui(name)
+            self.win.show_info(t("profiles.reverted", name=t_profile(name)))
+
+    def _restore_all_defaults(self):
+        profiles = self.win.config.get_all_profiles()
+        for name, default_profile in DEFAULTS["profiles"].items():
+            profiles[name] = dict(default_profile)
+        self.win.config.set("profiles", profiles)
+        self._rebuild_selector(self._current_key)
+        self.win.notify_profiles_changed()
+        if self.win.hk:
+            hk = self.win.hk
+            run_async(hk.reload)
+        self.win.show_info(t("profiles.restored"))
 
     def _record_hotkey(self):
-        """Record a hotkey combo from the keyboard."""
-        self._record_btn.configure(text="Press keys...", state="disabled")
+        self.record_btn.setText(t("profiles.press_keys"))
+        self.record_btn.setEnabled(False)
 
         def do_record():
             import keyboard
             combo = keyboard.read_hotkey(suppress=False)
-            if self._root:
-                self._root.after(0, lambda: self._finish_record(combo))
+            self.hotkeyRecorded.emit(combo)
 
         threading.Thread(target=do_record, daemon=True).start()
 
     def _finish_record(self, combo):
-        self._hotkey_var.set(combo)
-        self._record_btn.configure(text="Record", state="normal")
+        self.hotkey_edit.setText(combo)
+        self.record_btn.setText(t("profiles.record"))
+        self.record_btn.setEnabled(True)
 
-    # ── Schedule Tab ───────────────────────────────────────
 
-    def _build_schedule_tab(self, tab):
-        # ── Sunrise/Sunset section ──
-        sun_config = self.config.get("sun_schedule", {})
-
-        ctk.CTkLabel(tab, text="Sunrise / Sunset", anchor="w",
-                      font=ctk.CTkFont(weight="bold")).pack(padx=15, pady=(10, 2), anchor="w")
-
-        self._sun_enabled_var = ctk.BooleanVar(value=sun_config.get("enabled", False))
-        ctk.CTkSwitch(
-            tab, text="Auto-switch at sunrise and sunset",
-            variable=self._sun_enabled_var,
-            command=self._on_sun_toggle
-        ).pack(padx=15, pady=(2, 5), anchor="w")
-
-        sun_frame = ctk.CTkFrame(tab, fg_color="transparent")
-        sun_frame.pack(padx=10, fill="x", pady=(0, 5))
-
-        names = self.pm.get_profile_names()
-
-        ctk.CTkLabel(sun_frame, text="Sunrise:").pack(side="left", padx=(5, 2))
-        self._sunrise_profile_var = ctk.StringVar(value=sun_config.get("sunrise_profile", "Work"))
-        ctk.CTkOptionMenu(sun_frame, values=names, variable=self._sunrise_profile_var,
-                           width=100).pack(side="left", padx=(0, 15))
-
-        ctk.CTkLabel(sun_frame, text="Sunset:").pack(side="left", padx=(5, 2))
-        self._sunset_profile_var = ctk.StringVar(value=sun_config.get("sunset_profile", "Code"))
-        ctk.CTkOptionMenu(sun_frame, values=names, variable=self._sunset_profile_var,
-                           width=100).pack(side="left", padx=(0, 10))
-
-        # Location
-        loc_frame = ctk.CTkFrame(tab, fg_color="transparent")
-        loc_frame.pack(padx=10, fill="x", pady=(0, 5))
-
-        ctk.CTkLabel(loc_frame, text="Lat:").pack(side="left", padx=(5, 2))
-        self._lat_var = ctk.StringVar(value=str(sun_config.get("latitude", 0.0)))
-        ctk.CTkEntry(loc_frame, textvariable=self._lat_var, width=80).pack(side="left", padx=(0, 10))
-
-        ctk.CTkLabel(loc_frame, text="Lon:").pack(side="left", padx=(5, 2))
-        self._lon_var = ctk.StringVar(value=str(sun_config.get("longitude", 0.0)))
-        ctk.CTkEntry(loc_frame, textvariable=self._lon_var, width=80).pack(side="left", padx=(0, 10))
-
-        ctk.CTkButton(loc_frame, text="Detect", width=60,
-                       command=self._detect_location).pack(side="left", padx=5)
-
-        # Show today's sun times
-        self._sun_times_label = ctk.CTkLabel(loc_frame, text="", text_color="gray")
-        self._sun_times_label.pack(side="left", padx=5)
-        self._refresh_sun_times()
-
-        ctk.CTkButton(tab, text="Save Sun Schedule", width=140,
-                       command=self._save_sun_schedule).pack(padx=10, pady=(0, 5), anchor="w")
-
-        # ── Fixed time rules section ──
-        ctk.CTkLabel(tab, text="Fixed Time Rules", anchor="w",
-                      font=ctk.CTkFont(weight="bold")).pack(padx=15, pady=(5, 2), anchor="w")
-
-        self._schedule_enabled_var = ctk.BooleanVar(
-            value=self.config.get("schedule_enabled", False)
+class _SchedulePage(_BaseSettingsPage):
+    def __init__(self, win):
+        super().__init__(
+            "schedulePage",
+            t("settings.tabs.schedule"),
+            t("schedule.subtitle"),
+            parent=win,
         )
-        ctk.CTkSwitch(
-            tab, text="Enable fixed time rules",
-            variable=self._schedule_enabled_var,
-            command=self._on_schedule_toggle
-        ).pack(padx=15, pady=(2, 5), anchor="w")
+        self.win = win
+        self._rule_rows = []
+        sun_cfg = win.config.get("sun_schedule", {})
 
-        # Rules frame
-        self._rules_frame = ctk.CTkScrollableFrame(tab, height=120)
-        self._rules_frame.pack(padx=10, pady=2, fill="both", expand=True)
+        # Sunrise / Sunset switch card
+        self.sun_card = SwitchRowCard(
+            t("schedule.sunrise_sunset"),
+            t("schedule.auto_switch_sun"),
+            checked=sun_cfg.get("enabled", False),
+            parent=self.container,
+        )
+        self.sun_card.toggled.connect(lambda _: self._save_sun_schedule())
+        self.v_layout.addWidget(self.sun_card)
 
-        self._rule_widgets = []
-        rules = self.config.get_schedule_rules()
-        for rule in rules:
+        # Profile mapping card
+        map_card = CardWidget(self.container)
+        map_card.setBorderRadius(8)
+        m_layout = QHBoxLayout(map_card)
+        m_layout.setContentsMargins(20, 14, 20, 14)
+        m_layout.setSpacing(12)
+
+        disp_names = win._profile_display_names()
+        m_layout.addWidget(BodyLabel(t("schedule.sunrise"), map_card))
+        self.sunrise_combo = ComboBox(map_card)
+        self.sunrise_combo.addItems(disp_names)
+        self.sunrise_combo.setCurrentText(t_profile(sun_cfg.get("sunrise_profile", "Work")))
+        self.sunrise_combo.setFixedWidth(120)
+        m_layout.addWidget(self.sunrise_combo)
+
+        m_layout.addSpacing(12)
+        m_layout.addWidget(BodyLabel(t("schedule.sunset"), map_card))
+        self.sunset_combo = ComboBox(map_card)
+        self.sunset_combo.addItems(disp_names)
+        self.sunset_combo.setCurrentText(t_profile(sun_cfg.get("sunset_profile", "Code")))
+        self.sunset_combo.setFixedWidth(120)
+        m_layout.addWidget(self.sunset_combo)
+
+        m_layout.addStretch(1)
+        self.sun_times_label = CaptionLabel("", map_card)
+        m_layout.addWidget(self.sun_times_label)
+        self.v_layout.addWidget(map_card)
+
+        # Expandable Solar Coordinates card (matches Twinkle Tray screenshot 4!)
+        self.coords_card = ExpandableRowCard(
+            t("schedule.sun_coords"),
+            t("schedule.sun_coords_desc"),
+            expanded=False,
+            parent=self.container,
+        )
+        coord_row = QHBoxLayout()
+        coord_row.setSpacing(8)
+        coord_row.addWidget(BodyLabel(t("schedule.lat"), self.coords_card.body_widget))
+        self.lat_edit = LineEdit(self.coords_card.body_widget)
+        self.lat_edit.setText(str(sun_cfg.get("latitude", 0.0)))
+        self.lat_edit.setFixedWidth(95)
+        coord_row.addWidget(self.lat_edit)
+
+        coord_row.addSpacing(8)
+        coord_row.addWidget(BodyLabel(t("schedule.lon"), self.coords_card.body_widget))
+        self.lon_edit = LineEdit(self.coords_card.body_widget)
+        self.lon_edit.setText(str(sun_cfg.get("longitude", 0.0)))
+        self.lon_edit.setFixedWidth(95)
+        coord_row.addWidget(self.lon_edit)
+
+        detect_btn = PushButton(t("schedule.detect"), self.coords_card.body_widget)
+        detect_btn.clicked.connect(self._detect_location)
+        coord_row.addWidget(detect_btn)
+
+        save_sun_btn = PrimaryPushButton(t("schedule.save_sun"), self.coords_card.body_widget)
+        save_sun_btn.clicked.connect(self._save_sun_schedule)
+        coord_row.addWidget(save_sun_btn)
+        coord_row.addStretch(1)
+        self.coords_card.body_layout.addLayout(coord_row)
+        self.v_layout.addWidget(self.coords_card)
+
+        # Fixed Time Rules section
+        self.fixed_card = SwitchRowCard(
+            t("schedule.fixed_rules"),
+            t("schedule.enable_fixed"),
+            checked=win.config.get("schedule_enabled", False),
+            parent=self.container,
+        )
+        self.fixed_card.toggled.connect(self._on_schedule_toggle)
+        self.v_layout.addWidget(self.fixed_card)
+
+        self._rules_container = QVBoxLayout()
+        self._rules_container.setSpacing(8)
+        self.v_layout.addLayout(self._rules_container)
+
+        for rule in win.config.get_schedule_rules():
             self._add_rule_row(rule.get("time", ""), rule.get("profile", "Work"))
 
-        btnf = ctk.CTkFrame(tab, fg_color="transparent")
-        btnf.pack(padx=10, pady=2, fill="x")
-        ctk.CTkButton(btnf, text="+ Add Rule", width=100,
-                       command=lambda: self._add_rule_row("12:00", "Work")).pack(side="left", padx=5)
-        ctk.CTkButton(btnf, text="Save Rules", width=100,
-                       command=self._save_schedule).pack(side="left", padx=5)
+        btn_row = QHBoxLayout()
+        btn_row.setSpacing(8)
+        add_btn = PushButton(t("schedule.add_rule"), self.container)
+        add_btn.clicked.connect(lambda: self._add_rule_row("12:00", "Work"))
+        btn_row.addWidget(add_btn)
 
-        self._schedule_status = ctk.CTkLabel(tab, text="", text_color="gray")
-        self._schedule_status.pack(padx=15, anchor="w")
+        save_btn = PrimaryPushButton(t("schedule.save_rules"), self.container)
+        save_btn.clicked.connect(self._save_schedule)
+        btn_row.addWidget(save_btn)
+        btn_row.addStretch(1)
+        self.v_layout.addLayout(btn_row)
+
+        self.v_layout.addStretch(1)
+        self._refresh_sun_times()
 
     def _add_rule_row(self, time_str, profile_name):
-        """Add a schedule rule row to the rules frame."""
-        row = ctk.CTkFrame(self._rules_frame, fg_color="transparent")
-        row.pack(fill="x", padx=5, pady=2)
+        card = CardWidget(self.container)
+        card.setBorderRadius(8)
+        row = QHBoxLayout(card)
+        row.setContentsMargins(16, 10, 16, 10)
+        row.setSpacing(10)
 
-        time_var = ctk.StringVar(value=time_str)
-        ctk.CTkEntry(row, textvariable=time_var, width=80,
-                      placeholder_text="HH:MM").pack(side="left", padx=5)
+        time_edit = LineEdit(card)
+        time_edit.setPlaceholderText("HH:MM")
+        time_edit.setText(time_str)
+        time_edit.setFixedWidth(95)
+        row.addWidget(time_edit)
 
-        profile_var = ctk.StringVar(value=profile_name)
-        names = self.pm.get_profile_names()
-        ctk.CTkOptionMenu(row, values=names, variable=profile_var,
-                           width=120).pack(side="left", padx=5)
+        combo = ComboBox(card)
+        combo.addItems(self.win._profile_display_names())
+        combo.setCurrentText(t_profile(profile_name))
+        combo.setFixedWidth(130)
+        row.addWidget(combo)
+
+        row.addStretch(1)
+        rm_btn = PushButton(t("schedule.remove_rule"), card)
+        row.addWidget(rm_btn)
+
+        entry = (time_edit, combo, card)
+        self._rule_rows.append(entry)
 
         def remove():
-            row.destroy()
-            self._rule_widgets = [(t, p, r) for t, p, r in self._rule_widgets if r != row]
+            self._rule_rows = [e for e in self._rule_rows if e[2] != card]
+            card.deleteLater()
 
-        ctk.CTkButton(row, text="X", width=30, fg_color="firebrick",
-                       command=remove).pack(side="left", padx=5)
-
-        self._rule_widgets.append((time_var, profile_var, row))
+        rm_btn.clicked.connect(remove)
+        self._rules_container.addWidget(card)
 
     def _detect_location(self):
-        """Detect location via IP geolocation."""
-        self._schedule_status.configure(text="Detecting location...")
+        self.win.show_info(t("schedule.detecting"))
 
-        def do_detect():
-            import urllib.request
-            import json
-            try:
-                req = urllib.request.urlopen("http://ip-api.com/json/?fields=lat,lon,city,country", timeout=5)
-                data = json.loads(req.read().decode())
-                lat = data.get("lat", 0)
-                lon = data.get("lon", 0)
-                city = data.get("city", "")
-                country = data.get("country", "")
-                if self._root:
-                    self._root.after(0, lambda: self._apply_detected_location(lat, lon, city, country))
-            except Exception:
-                if self._root:
-                    self._root.after(0, lambda: self._schedule_status.configure(
-                        text="Location detection failed — enter manually"))
+        def fetch():
+            req = urllib.request.urlopen(
+                "http://ip-api.com/json/?fields=lat,lon,city,country", timeout=5
+            )
+            return json.loads(req.read().decode())
 
-        threading.Thread(target=do_detect, daemon=True).start()
+        def on_ok(data):
+            lat = data.get("lat", 0)
+            lon = data.get("lon", 0)
+            city = data.get("city", "")
+            country = data.get("country", "")
+            self.lat_edit.setText(str(round(lat, 2)))
+            self.lon_edit.setText(str(round(lon, 2)))
+            label = f"{city}, {country}" if city else f"{lat}, {lon}"
+            self.win.show_info(t("schedule.detected", location=label))
 
-    def _apply_detected_location(self, lat, lon, city, country):
-        self._lat_var.set(str(round(lat, 2)))
-        self._lon_var.set(str(round(lon, 2)))
-        label = f"{city}, {country}" if city else f"{lat}, {lon}"
-        self._schedule_status.configure(text=f"Detected: {label}")
+        def on_err(_):
+            self.win.show_warning(t("schedule.detect_failed"))
 
-    def _on_sun_toggle(self):
-        self._save_sun_schedule()
+        run_async(fetch, on_result=on_ok, on_error=on_err)
 
     def _save_sun_schedule(self):
         try:
-            lat = float(self._lat_var.get())
-            lon = float(self._lon_var.get())
+            lat = float(self.lat_edit.text())
+            lon = float(self.lon_edit.text())
         except ValueError:
-            self._schedule_status.configure(text="Invalid lat/lon values")
+            self.win.show_warning(t("schedule.invalid_latlon"))
             return
-        sun_config = {
-            "enabled": self._sun_enabled_var.get(),
+        sun_cfg = {
+            "enabled": self.sun_card.isChecked(),
             "latitude": lat,
             "longitude": lon,
-            "sunrise_profile": self._sunrise_profile_var.get(),
-            "sunset_profile": self._sunset_profile_var.get(),
+            "sunrise_profile": self.win._display_to_key(self.sunrise_combo.currentText()),
+            "sunset_profile": self.win._display_to_key(self.sunset_combo.currentText()),
         }
-        self.config.set("sun_schedule", sun_config)
-        if self.sm:
-            self.sm.reload()
-        self._refresh_sun_times()
-        self._schedule_status.configure(text="Sun schedule saved")
+        self.win.config.set("sun_schedule", sun_cfg)
+        if self.win.sm:
+            sm = self.win.sm
+            run_async(sm.reload, on_result=lambda _: self._refresh_sun_times())
+        self.win.show_info(t("schedule.sun_saved"))
 
     def _refresh_sun_times(self):
-        if self.sm:
-            sunrise, sunset = self.sm.get_sun_times()
+        if self.win.sm:
+            sunrise, sunset = self.win.sm.get_sun_times()
             if sunrise and sunset:
-                self._sun_times_label.configure(text=f"Today: {sunrise} / {sunset}")
+                self.sun_times_label.setText(t("schedule.today_sun", sunrise=sunrise, sunset=sunset))
 
-    def _on_schedule_toggle(self):
-        self.config.set("schedule_enabled", self._schedule_enabled_var.get())
-        if self.sm:
-            self.sm.reload()
+    def _on_schedule_toggle(self, enabled):
+        self.win.config.set("schedule_enabled", enabled)
+        if self.win.sm:
+            sm = self.win.sm
+            run_async(sm.reload)
 
     def _save_schedule(self):
         rules = []
-        for time_var, profile_var, row in self._rule_widgets:
-            if row.winfo_exists():
-                t = time_var.get().strip()
-                p = profile_var.get()
-                if t and p:
-                    rules.append({"time": t, "profile": p})
-        self.config.set_schedule_rules(rules)
-        if self.sm:
-            self.sm.reload()
-        self._schedule_status.configure(text=f"Saved {len(rules)} rule(s)")
+        for time_edit, combo, _card in self._rule_rows:
+            tm = time_edit.text().strip()
+            p = self.win._display_to_key(combo.currentText())
+            if tm and p:
+                rules.append({"time": tm, "profile": p})
+        self.win.config.set_schedule_rules(rules)
+        if self.win.sm:
+            sm = self.win.sm
+            run_async(sm.reload)
+        self.win.show_info(t("schedule.saved_rules", count=len(rules)))
 
-    # ── General Tab ────────────────────────────────────────
+    def refresh_profile_options(self):
+        disp = self.win._profile_display_names()
+        for combo in (self.sunrise_combo, self.sunset_combo):
+            cur = combo.currentText()
+            combo.clear()
+            combo.addItems(disp)
+            if cur in disp:
+                combo.setCurrentText(cur)
+        for _te, combo, _c in self._rule_rows:
+            cur = combo.currentText()
+            combo.clear()
+            combo.addItems(disp)
+            if cur in disp:
+                combo.setCurrentText(cur)
 
-    # ── Apps Tab ────────────────────────────────────────────
 
-    def _build_apps_tab(self, tab):
-        # App-aware toggle
-        self._app_aware_var = ctk.BooleanVar(value=self.config.get("app_aware_enabled", True))
-        ctk.CTkSwitch(
-            tab, text="Enable app-aware profile switching",
-            variable=self._app_aware_var,
-            command=lambda: self.config.set("app_aware_enabled", self._app_aware_var.get())
-        ).pack(padx=15, pady=(10, 2), anchor="w")
+class _AppsPage(_BaseSettingsPage):
+    def __init__(self, win):
+        super().__init__(
+            "appsPage",
+            t("settings.tabs.apps"),
+            t("apps.subtitle"),
+            parent=win,
+        )
+        self.win = win
+        self._app_rows = []
+        disp_names = win._profile_display_names()
 
-        ctk.CTkLabel(tab, text="Automatically detects games and switches profiles.\n"
-                      "Games are detected via Windows, Steam, Epic, fullscreen, and DirectX.",
-                      text_color="gray", justify="left", font=ctk.CTkFont(size=11)).pack(padx=20, pady=(0, 5), anchor="w")
+        self.app_aware_card = SwitchRowCard(
+            t("apps.enable_app_aware"),
+            t("apps.app_aware_desc"),
+            checked=win.config.get("app_aware_enabled", True),
+            parent=self.container,
+        )
+        self.app_aware_card.toggled.connect(lambda v: win.config.set("app_aware_enabled", v))
+        self.v_layout.addWidget(self.app_aware_card)
 
-        # Game detection profile
-        gf = ctk.CTkFrame(tab, fg_color="transparent")
-        gf.pack(padx=10, fill="x", pady=(0, 3))
-        ctk.CTkLabel(gf, text="When a game is detected, switch to:").pack(side="left", padx=5)
-        self._game_profile_var = ctk.StringVar(value=self.config.get("game_detect_profile", "Game"))
-        ctk.CTkOptionMenu(gf, values=self.pm.get_profile_names(),
-                           variable=self._game_profile_var, width=120,
-                           command=lambda v: self.config.set("game_detect_profile", v)).pack(side="left", padx=5)
+        self.game_card = ComboRowCard(
+            t("apps.game_detect"),
+            items=disp_names,
+            current=t_profile(win.config.get("game_detect_profile", "Game")),
+            width=150,
+            parent=self.container,
+        )
+        self.game_card.combo.currentTextChanged.connect(
+            lambda v: win.config.set("game_detect_profile", win._display_to_key(v))
+        )
+        self.v_layout.addWidget(self.game_card)
 
-        # Productivity detection profile
-        self._productivity_enabled_var = ctk.BooleanVar(
-            value=self.config.get("productivity_detect_enabled", False))
-        ctk.CTkSwitch(
-            tab, text="Detect productivity apps (Office, browsers, Teams, etc.)",
-            variable=self._productivity_enabled_var,
-            command=lambda: self.config.set("productivity_detect_enabled",
-                                             self._productivity_enabled_var.get())
-        ).pack(padx=15, pady=(3, 2), anchor="w")
+        self.prod_switch_card = SwitchRowCard(
+            t("apps.productivity_detect"),
+            checked=win.config.get("productivity_detect_enabled", False),
+            parent=self.container,
+        )
+        self.prod_switch_card.toggled.connect(
+            lambda v: win.config.set("productivity_detect_enabled", v)
+        )
+        self.v_layout.addWidget(self.prod_switch_card)
 
-        pf = ctk.CTkFrame(tab, fg_color="transparent")
-        pf.pack(padx=10, fill="x", pady=(0, 5))
-        ctk.CTkLabel(pf, text="When a productivity app is detected, switch to:").pack(side="left", padx=5)
-        self._prod_profile_var = ctk.StringVar(value=self.config.get("productivity_detect_profile", "Work"))
-        ctk.CTkOptionMenu(pf, values=self.pm.get_profile_names(),
-                           variable=self._prod_profile_var, width=120,
-                           command=lambda v: self.config.set("productivity_detect_profile", v)).pack(side="left", padx=5)
+        self.prod_card = ComboRowCard(
+            t("apps.productivity_switch"),
+            items=disp_names,
+            current=t_profile(win.config.get("productivity_detect_profile", "Work")),
+            width=150,
+            parent=self.container,
+        )
+        self.prod_card.combo.currentTextChanged.connect(
+            lambda v: win.config.set("productivity_detect_profile", win._display_to_key(v))
+        )
+        self.v_layout.addWidget(self.prod_card)
 
-        # Custom app rules
-        ctk.CTkLabel(tab, text="Custom App Rules", anchor="w",
-                      font=ctk.CTkFont(weight="bold")).pack(padx=15, pady=(5, 2), anchor="w")
-        ctk.CTkLabel(tab, text="Map specific apps to profiles (e.g., vlc.exe to Cinema)",
-                      text_color="gray", font=ctk.CTkFont(size=11)).pack(padx=20, anchor="w")
+        # Custom App Rules header
+        self.v_layout.addSpacing(8)
+        self.v_layout.addWidget(StrongBodyLabel(t("apps.custom_rules"), self.container))
+        desc = CaptionLabel(t("apps.custom_rules_desc"), self.container)
+        desc.setTextColor("#666666", "#B0B0B0")
+        self.v_layout.addWidget(desc)
 
-        self._app_rules_frame = ctk.CTkScrollableFrame(tab, height=150)
-        self._app_rules_frame.pack(padx=10, pady=5, fill="both", expand=True)
+        self._rules_container = QVBoxLayout()
+        self._rules_container.setSpacing(8)
+        self.v_layout.addLayout(self._rules_container)
 
-        self._app_rule_widgets = []
-        rules = self.config.get("app_rules", [])
-        for rule in rules:
-            self._add_app_rule_row(rule.get("exe", ""), rule.get("profile", "Work"))
+        for rule in win.config.get("app_rules", []):
+            self._add_rule_row(rule.get("exe", ""), rule.get("profile", "Work"))
 
-        btnf = ctk.CTkFrame(tab, fg_color="transparent")
-        btnf.pack(padx=10, pady=2, fill="x")
-        ctk.CTkButton(btnf, text="+ Add Rule", width=100,
-                       command=lambda: self._add_app_rule_row("", "Work")).pack(side="left", padx=5)
-        ctk.CTkButton(btnf, text="Save Rules", width=100,
-                       command=self._save_app_rules).pack(side="left", padx=5)
+        btn_row = QHBoxLayout()
+        btn_row.setSpacing(8)
+        add_btn = PushButton(t("apps.add_rule"), self.container)
+        add_btn.clicked.connect(lambda: self._add_rule_row("", "Work"))
+        btn_row.addWidget(add_btn)
 
-        self._app_rules_status = ctk.CTkLabel(tab, text="", text_color="gray")
-        self._app_rules_status.pack(padx=15, anchor="w")
+        save_btn = PrimaryPushButton(t("apps.save_rules"), self.container)
+        save_btn.clicked.connect(self._save_rules)
+        btn_row.addWidget(save_btn)
 
-        # Game database info
-        def show_game_count():
-            from appdetect import _known_game_exes, _games_scanned
-            if _games_scanned:
-                self._app_rules_status.configure(
-                    text=f"Known games database: {len(_known_game_exes)} game(s) detected")
-            else:
-                self._app_rules_status.configure(text="Game database still loading...")
+        games_btn = PushButton(t("apps.show_games"), self.container)
+        games_btn.clicked.connect(self._show_games_count)
+        btn_row.addWidget(games_btn)
+        btn_row.addStretch(1)
+        self.v_layout.addLayout(btn_row)
 
-        ctk.CTkButton(tab, text="Show Detected Games Count", width=180,
-                       command=show_game_count).pack(padx=10, pady=(2, 5), anchor="w")
+        self.v_layout.addStretch(1)
 
-    def _add_app_rule_row(self, exe_name, profile_name):
-        """Add an app rule row."""
-        row = ctk.CTkFrame(self._app_rules_frame, fg_color="transparent")
-        row.pack(fill="x", padx=5, pady=2)
+    def _add_rule_row(self, exe_name, profile_name):
+        card = CardWidget(self.container)
+        card.setBorderRadius(8)
+        row = QHBoxLayout(card)
+        row.setContentsMargins(16, 10, 16, 10)
+        row.setSpacing(10)
 
-        exe_var = ctk.StringVar(value=exe_name)
-        ctk.CTkEntry(row, textvariable=exe_var, width=180,
-                      placeholder_text="app.exe").pack(side="left", padx=5)
+        exe_edit = LineEdit(card)
+        exe_edit.setPlaceholderText("app.exe")
+        exe_edit.setText(exe_name)
+        exe_edit.setFixedWidth(200)
+        row.addWidget(exe_edit)
 
-        profile_var = ctk.StringVar(value=profile_name)
-        names = self.pm.get_profile_names()
-        ctk.CTkOptionMenu(row, values=names, variable=profile_var,
-                           width=120).pack(side="left", padx=5)
+        combo = ComboBox(card)
+        combo.addItems(self.win._profile_display_names())
+        combo.setCurrentText(t_profile(profile_name))
+        combo.setFixedWidth(130)
+        row.addWidget(combo)
+
+        row.addStretch(1)
+        rm_btn = PushButton(t("schedule.remove_rule"), card)
+        row.addWidget(rm_btn)
+
+        entry = (exe_edit, combo, card)
+        self._app_rows.append(entry)
 
         def remove():
-            row.destroy()
-            self._app_rule_widgets = [(e, p, r) for e, p, r in self._app_rule_widgets if r != row]
+            self._app_rows = [e for e in self._app_rows if e[2] != card]
+            card.deleteLater()
 
-        ctk.CTkButton(row, text="X", width=30, fg_color="firebrick",
-                       command=remove).pack(side="left", padx=5)
+        rm_btn.clicked.connect(remove)
+        self._rules_container.addWidget(card)
 
-        self._app_rule_widgets.append((exe_var, profile_var, row))
-
-    def _save_app_rules(self):
-        """Save app rules to config."""
+    def _save_rules(self):
         rules = []
-        for exe_var, profile_var, row in self._app_rule_widgets:
-            if row.winfo_exists():
-                exe = exe_var.get().strip()
-                profile = profile_var.get()
-                if exe and profile:
-                    rules.append({"exe": exe, "profile": profile})
-        self.config.set("app_rules", rules)
-        if hasattr(self, '_app_detector') and self._app_detector:
-            self._app_detector.reload()
-        self._app_rules_status.configure(text=f"Saved {len(rules)} rule(s)")
+        for exe_edit, combo, _card in self._app_rows:
+            exe = exe_edit.text().strip()
+            p = self.win._display_to_key(combo.currentText())
+            if exe and p:
+                rules.append({"exe": exe, "profile": p})
+        self.win.config.set("app_rules", rules)
+        if self.win._app_detector:
+            det = self.win._app_detector
+            run_async(det.reload)
+        self.win.show_info(t("apps.saved_rules", count=len(rules)))
 
-    # ── General Tab ────────────────────────────────────────
+    def _show_games_count(self):
+        from appdetect import _known_game_exes, _games_scanned
+        if _games_scanned:
+            self.win.show_info(t("apps.games_count", count=len(_known_game_exes)))
+        else:
+            self.win.show_info(t("apps.games_loading"))
 
-    def _build_general_tab(self, tab):
-        # Auto-start
-        self._autostart_var = ctk.BooleanVar(value=self.config.get("auto_start", False))
-        ctk.CTkSwitch(
-            tab, text="Start with Windows",
-            variable=self._autostart_var,
-            command=self._on_autostart_toggle
-        ).pack(padx=15, pady=(10, 3), anchor="w")
+    def refresh_profile_options(self):
+        disp = self.win._profile_display_names()
+        for combo in (self.game_card.combo, self.prod_card.combo):
+            cur = combo.currentText()
+            combo.clear()
+            combo.addItems(disp)
+            if cur in disp:
+                combo.setCurrentText(cur)
+        for _ee, combo, _c in self._app_rows:
+            cur = combo.currentText()
+            combo.clear()
+            combo.addItems(disp)
+            if cur in disp:
+                combo.setCurrentText(cur)
 
-        # Notifications
-        self._notif_var = ctk.BooleanVar(value=self.config.get("notifications_enabled", True))
-        ctk.CTkSwitch(
-            tab, text="Show notifications on profile switch",
-            variable=self._notif_var,
-            command=lambda: self.config.set("notifications_enabled", self._notif_var.get())
-        ).pack(padx=15, pady=3, anchor="w")
 
-        # Ambient mode
-        self._ambient_var = ctk.BooleanVar(value=self.config.get("ambient_mode", False))
-        ctk.CTkSwitch(
-            tab, text="Ambient mode (gradual colour shift with sun)",
-            variable=self._ambient_var,
-            command=lambda: self.config.set("ambient_mode", self._ambient_var.get())
-        ).pack(padx=15, pady=3, anchor="w")
-
-        # Language
-        lf = ctk.CTkFrame(tab, fg_color="transparent")
-        lf.pack(padx=10, pady=(5, 3), fill="x")
-        ctk.CTkLabel(lf, text="Language:").pack(side="left", padx=5)
-        from i18n import get_available_languages, load_language, get_current_language
-        langs = get_available_languages()
-        lang_names = [name for code, name in langs]
-        lang_codes = [code for code, name in langs]
-        current_code = self.config.get("language", "en")
-        current_name = next((name for code, name in langs if code == current_code), "English")
-        self._lang_var = ctk.StringVar(value=current_name)
-
-        def on_lang_change(name):
-            idx = lang_names.index(name) if name in lang_names else 0
-            code = lang_codes[idx]
-            self.config.set("language", code)
-            load_language(code)
-            self._lang_status.configure(text=f"Language set to {name} — restart app to apply fully")
-
-        ctk.CTkOptionMenu(lf, values=lang_names, variable=self._lang_var,
-                           width=140, command=on_lang_change).pack(side="left", padx=5)
-        self._lang_status = ctk.CTkLabel(lf, text="", text_color="gray", font=ctk.CTkFont(size=11))
-        self._lang_status.pack(side="left", padx=5)
-
-        # Transition speed
-        ctk.CTkLabel(tab, text="Transition Speed", anchor="w").pack(padx=15, pady=(8, 0), anchor="w")
-        tf = ctk.CTkFrame(tab, fg_color="transparent")
-        tf.pack(padx=10, fill="x")
-
-        self._transition_var = ctk.IntVar(value=self.config.get("transition_ms", 0))
-        self._transition_label = ctk.CTkLabel(tf, text=self._format_transition(self.config.get("transition_ms", 0)), width=80)
-        self._transition_label.pack(side="right", padx=5)
-        ctk.CTkSlider(
-            tf, from_=0, to=2000, variable=self._transition_var,
-            command=self._on_transition_change
-        ).pack(side="left", fill="x", expand=True, padx=5)
-
-        # Hotkey info
-        ctk.CTkLabel(tab, text="Hotkeys", anchor="w",
-                      font=ctk.CTkFont(weight="bold")).pack(padx=15, pady=(8, 2), anchor="w")
-
-        hotkey_info = (
-            "Profiles: Ctrl+Alt+1/2/3/4\n"
-            "Quick Dim: Ctrl+Alt+D    Lock: Ctrl+Alt+L\n"
-            "Panic (Work): Ctrl+Alt+P\n"
-            "Brightness: Ctrl+Alt+Shift+Up/Down (±5%), PgUp/PgDn (±15%)\n"
-            "Colour Temp: Ctrl+Alt+Shift+Left/Right (±200K)"
+class _HotkeysPage(_BaseSettingsPage):
+    def __init__(self, win):
+        super().__init__(
+            "hotkeysPage",
+            t("hotkeys.title"),
+            t("hotkeys.subtitle"),
+            parent=win,
         )
-        ctk.CTkLabel(tab, text=hotkey_info, justify="left", anchor="w",
-                      text_color="gray", font=ctk.CTkFont(size=12)).pack(padx=20, anchor="w")
+        rows = [
+            (t("hotkeys.profiles_label"), "Ctrl + Alt + 1 / 2 / 3 / 4"),
+            (t("hotkeys.quick_dim_label"), "Ctrl + Alt + D"),
+            (t("hotkeys.lock_label"), "Ctrl + Alt + L"),
+            (t("hotkeys.panic_label"), "Ctrl + Alt + P"),
+            (t("hotkeys.brightness_fine_label"), "Ctrl + Alt + Shift + ↑ / ↓"),
+            (t("hotkeys.brightness_coarse_label"), "Ctrl + Alt + Shift + PgUp / PgDn"),
+            (t("hotkeys.colour_temp_label"), "Ctrl + Alt + Shift + ← / →"),
+        ]
+        for label, keys in rows:
+            card = SettingRowCard(label, parent=self.container)
+            badge = StrongBodyLabel(keys, card)
+            card.add_control(badge)
+            self.v_layout.addWidget(card)
+        self.v_layout.addStretch(1)
 
-        # Status display
-        ctk.CTkLabel(tab, text="Current Status", anchor="w",
-                      font=ctk.CTkFont(weight="bold")).pack(padx=15, pady=(8, 2), anchor="w")
 
-        self._status_frame = ctk.CTkFrame(tab)
-        self._status_frame.pack(padx=10, pady=2, fill="x")
+class _StatsPage(_BaseSettingsPage):
+    def __init__(self, win):
+        super().__init__("statsPage", t("stats.title"), parent=win)
+        self.win = win
 
-        self._status_label = ctk.CTkLabel(
-            self._status_frame, text=self._get_status_text(),
-            justify="left", anchor="w"
-        )
-        self._status_label.pack(padx=15, pady=6, anchor="w")
+        head = QHBoxLayout()
+        head.addStretch(1)
+        refresh_btn = PushButton(safe_icon("SYNC", FIF.SYNC), t("stats.refresh"), self.container)
+        refresh_btn.clicked.connect(self.refresh_stats)
+        head.addWidget(refresh_btn)
+        self.v_layout.addLayout(head)
 
-        ctk.CTkButton(tab, text="Refresh Status", width=120,
-                       command=self._refresh_status).pack(padx=10, pady=3, anchor="w")
+        self.today_card = CardWidget(self.container)
+        self.today_card.setBorderRadius(8)
+        self.today_layout = QVBoxLayout(self.today_card)
+        self.today_layout.setContentsMargins(20, 14, 20, 14)
+        self.today_layout.setSpacing(8)
+        self.v_layout.addWidget(self.today_card)
 
-        # Version
-        ctk.CTkLabel(tab, text="v1.2.2 — see About tab for more",
-                      text_color="gray", font=ctk.CTkFont(size=11)).pack(padx=15, pady=(3, 0), anchor="w")
+        self.week_card = CardWidget(self.container)
+        self.week_card.setBorderRadius(8)
+        self.week_layout = QVBoxLayout(self.week_card)
+        self.week_layout.setContentsMargins(20, 14, 20, 14)
+        self.week_layout.setSpacing(8)
+        self.v_layout.addWidget(self.week_card)
 
-    def _open_donate(self):
-        import webbrowser
-        webbrowser.open("https://buymeacoffee.com/mousewheeldigital")
+        self.v_layout.addStretch(1)
+        self.refresh_stats()
 
-    def _on_autostart_toggle(self):
-        enabled = self._autostart_var.get()
-        self.config.set("auto_start", enabled)
-        autostart.sync_autostart(self.config)
+    def refresh_stats(self):
+        if not self.win.stats:
+            return
+        self._populate(self.today_layout, self.today_card, t("stats.today"), self.win.stats.get_today_stats())
+        self._populate(self.week_layout, self.week_card, t("stats.this_week"), self.win.stats.get_week_stats())
 
-    def _on_transition_change(self, value):
-        ms = int(value)
-        self._transition_label.configure(text=self._format_transition(ms))
-        self.config.set("transition_ms", ms)
+    def _populate(self, layout, card, heading, data):
+        while layout.count():
+            item = layout.takeAt(0)
+            w = item.widget()
+            if w is not None:
+                w.deleteLater()
+            elif item.layout() is not None:
+                self._clear_layout(item.layout())
 
-    def _format_transition(self, ms):
-        if ms == 0:
-            return "Instant"
-        return f"{ms}ms"
-
-    def _get_status_text(self):
-        active = self.pm.get_active()
-        brightness = display.get_brightness()
-        kelvin = display.get_colour_temperature()
-        refresh = display.get_refresh_rate()
-        monitors = display.get_monitor_count()
-        locked = self.pm.is_locked()
-        dimmed = display.is_dimmed()
-        ambient = self.config.get("ambient_mode", False)
-        b_str = f"{brightness}%" if brightness is not None else "Unknown"
-        r_str = f"{refresh} Hz" if refresh else "Unknown"
-        lock_str = " [LOCKED]" if locked else ""
-        dim_str = " [DIMMED]" if dimmed else ""
-        amb_str = " [AMBIENT]" if ambient else ""
-        mon_str = f"{monitors} monitor(s)" if monitors > 1 else "1 monitor"
-        return f"Profile: {active}{lock_str}{dim_str}{amb_str}\nBrightness: {b_str}\nColour Temp: {kelvin}K\nRefresh Rate: {r_str}\nMonitors: {mon_str}"
-
-    def _refresh_status(self):
-        self._status_label.configure(text=self._get_status_text())
-
-    # ── Stats Tab ──────────────────────────────────────────
-
-    def _build_stats_tab(self, tab):
-        ctk.CTkLabel(tab, text="Usage Stats", anchor="w",
-                      font=ctk.CTkFont(weight="bold")).pack(padx=15, pady=(10, 5), anchor="w")
-
-        # Today
-        ctk.CTkLabel(tab, text="Today", anchor="w").pack(padx=15, pady=(5, 2), anchor="w")
-        self._today_stats_frame = ctk.CTkFrame(tab)
-        self._today_stats_frame.pack(padx=10, pady=2, fill="x")
-
-        # This week
-        ctk.CTkLabel(tab, text="This Week", anchor="w").pack(padx=15, pady=(10, 2), anchor="w")
-        self._week_stats_frame = ctk.CTkFrame(tab)
-        self._week_stats_frame.pack(padx=10, pady=2, fill="x")
-
-        ctk.CTkButton(tab, text="Refresh Stats", width=120,
-                       command=self._refresh_stats).pack(padx=10, pady=10, anchor="w")
-
-        self._refresh_stats()
-
-    def _refresh_stats(self):
-        """Refresh the stats display with bar charts."""
-        if not self.stats:
+        layout.addWidget(StrongBodyLabel(heading, card))
+        if not data:
+            empty = CaptionLabel(t("stats.no_data"), card)
+            empty.setTextColor("#666666", "#B0B0B0")
+            layout.addWidget(empty)
             return
 
-        # Profile colours for bars
         bar_colours = {
             "Work": "#508CFF",
             "Code": "#FFB432",
             "Game": "#32C850",
             "Cinema": "#B43CB4",
         }
-        default_bar = "#6496FF"
-
-        # Today
-        for widget in self._today_stats_frame.winfo_children():
-            widget.destroy()
-        today = self.stats.get_today_stats()
-        self._draw_stat_bars(self._today_stats_frame, today, bar_colours, default_bar)
-
-        # Week
-        for widget in self._week_stats_frame.winfo_children():
-            widget.destroy()
-        week = self.stats.get_week_stats()
-        self._draw_stat_bars(self._week_stats_frame, week, bar_colours, default_bar)
-
-    def _draw_stat_bars(self, parent, data, colours, default_colour):
-        """Draw horizontal bar chart for stats data."""
-        if not data:
-            ctk.CTkLabel(parent, text="No data yet", text_color="gray").pack(padx=15, pady=8)
-            return
-
         max_val = max(data.values()) if data else 1
         for profile, seconds in sorted(data.items(), key=lambda x: -x[1]):
-            row = ctk.CTkFrame(parent, fg_color="transparent")
-            row.pack(fill="x", padx=10, pady=2)
+            row = QHBoxLayout()
+            row.setSpacing(10)
+            lbl = BodyLabel(t_profile(profile), card)
+            lbl.setFixedWidth(72)
+            row.addWidget(lbl)
 
-            # Label
-            duration = self.stats.format_duration(seconds)
-            ctk.CTkLabel(row, text=f"{profile}", width=60, anchor="w").pack(side="left")
+            bar = QProgressBar(card)
+            bar.setRange(0, max(1, max_val))
+            bar.setValue(seconds)
+            bar.setTextVisible(False)
+            bar.setFixedHeight(14)
+            color = bar_colours.get(profile, "#6496FF")
+            bar.setStyleSheet(
+                f"QProgressBar {{ background-color: rgba(128,128,128,0.18); border-radius: 7px; border: none; }}"
+                f"QProgressBar::chunk {{ background-color: {color}; border-radius: 7px; }}"
+            )
+            row.addWidget(bar, 1)
 
-            # Bar
-            bar_width = max(10, int(250 * seconds / max_val)) if max_val > 0 else 10
-            colour = colours.get(profile, default_colour)
-            bar = ctk.CTkFrame(row, height=18, width=bar_width, fg_color=colour, corner_radius=4)
-            bar.pack(side="left", padx=5)
-            bar.pack_propagate(False)
+            dur = CaptionLabel(self.win.stats.format_duration(seconds), card)
+            dur.setFixedWidth(96)
+            dur.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
+            row.addWidget(dur)
+            layout.addLayout(row)
 
-            # Duration text
-            ctk.CTkLabel(row, text=duration, text_color="gray", width=60).pack(side="left", padx=5)
+    @staticmethod
+    def _clear_layout(layout):
+        while layout.count():
+            item = layout.takeAt(0)
+            w = item.widget()
+            if w is not None:
+                w.deleteLater()
 
-    # ── About Tab ──────────────────────────────────────────
 
-    def _build_about_tab(self, tab):
-        from pathlib import Path
-        from PIL import Image, ImageTk
+class _AboutPage(_BaseSettingsPage):
+    updateResult = Signal(object, object)
 
-        # Logo
+    def __init__(self, win):
+        super().__init__("aboutPage", t("settings.tabs.about"), parent=win)
+        self.win = win
+        self.updateResult.connect(self._handle_update_result)
+
+        hero = CardWidget(self.container)
+        hero.setBorderRadius(8)
+        h_layout = QHBoxLayout(hero)
+        h_layout.setContentsMargins(24, 20, 24, 20)
+        h_layout.setSpacing(18)
+
         logo_path = Path(__file__).parent.parent / "assets" / "mousewheel_logo.png"
-        try:
-            if logo_path.exists():
-                logo = Image.open(str(logo_path)).convert("RGBA")
-                logo = logo.resize((80, 80), Image.LANCZOS)
-                self._about_logo_img = ImageTk.PhotoImage(logo)
-                ctk.CTkLabel(tab, image=self._about_logo_img, text="").pack(pady=(20, 5))
-        except Exception:
-            pass
+        if logo_path.exists():
+            pm = QPixmap(str(logo_path))
+            if not pm.isNull():
+                lbl = QLabel(hero)
+                lbl.setPixmap(pm.scaled(64, 64, Qt.KeepAspectRatio, Qt.SmoothTransformation))
+                h_layout.addWidget(lbl)
 
-        # App name and version
-        ctk.CTkLabel(tab, text="DisplayPal",
-                      font=ctk.CTkFont(size=22, weight="bold")).pack(pady=(5, 0))
-        ctk.CTkLabel(tab, text="Version 1.2.2",
-                      text_color="gray", font=ctk.CTkFont(size=13)).pack(pady=(0, 5))
+        col = QVBoxLayout()
+        col.setSpacing(4)
+        col.addWidget(SubtitleLabel(t("app.name"), hero))
+        col.addWidget(CaptionLabel(t("about.version", version=CURRENT_VERSION), hero))
+        col.addWidget(BodyLabel(t("about.product_by"), hero))
+        tag = CaptionLabel(t("about.tagline"), hero)
+        tag.setTextColor("#666666", "#B0B0B0")
+        col.addWidget(tag)
+        h_layout.addLayout(col, 1)
+        self.v_layout.addWidget(hero)
 
-        # Branding
-        ctk.CTkLabel(tab, text="A MouseWheel Digital product",
-                      font=ctk.CTkFont(size=13)).pack(pady=(5, 0))
-        ctk.CTkLabel(tab, text="Digital products. Built with purpose.",
-                      text_color="gray", font=ctk.CTkFont(size=11, slant="italic")).pack(pady=(0, 10))
+        # Update card
+        update_card = SettingRowCard(t("about.check_update"), parent=self.container)
+        check_btn = PrimaryPushButton(t("about.check_update"), update_card)
+        check_btn.clicked.connect(self._check_update)
+        update_card.add_control(check_btn)
+        self.v_layout.addWidget(update_card)
 
-        # Links frame
-        links = ctk.CTkFrame(tab, fg_color="transparent")
-        links.pack(pady=5)
+        # Feedback card
+        fb_card = SettingRowCard(t("about.feedback_support"), "feedback@mousewheeldigital.com", parent=self.container)
+        copy_btn = PushButton(t("about.copy"), fb_card)
+        copy_btn.clicked.connect(self._copy_email)
+        fb_card.add_control(copy_btn)
+        self.v_layout.addWidget(fb_card)
 
-        ctk.CTkButton(links, text="mousewheeldigital.com", width=180,
-                       fg_color="transparent", border_width=1, border_color="gray",
-                       command=lambda: __import__("webbrowser").open(
-                           "https://www.mousewheeldigital.com/")).pack(pady=3)
+        # Links row
+        links = QHBoxLayout()
+        links.setSpacing(8)
+        web_btn = PushButton("mousewheeldigital.com", self.container)
+        web_btn.clicked.connect(lambda: __import__("webbrowser").open("https://www.mousewheeldigital.com/"))
+        links.addWidget(web_btn)
 
-        ctk.CTkButton(links, text="Buy Me a Coffee", width=180,
-                       fg_color="#FFDD00", text_color="black",
-                       command=self._open_donate).pack(pady=3)
+        gh_btn = PushButton("GitHub: MorlachAU/DisplayPal", self.container)
+        gh_btn.clicked.connect(lambda: __import__("webbrowser").open("https://github.com/MorlachAU/DisplayPal"))
+        links.addWidget(gh_btn)
 
-        # Feedback
-        ctk.CTkLabel(tab, text="Feedback & Support", anchor="w",
-                      font=ctk.CTkFont(weight="bold")).pack(padx=15, pady=(15, 2), anchor="w")
+        donate_btn = PushButton(t("general.donate"), self.container)
+        donate_btn.clicked.connect(lambda: __import__("webbrowser").open("https://buymeacoffee.com/mousewheeldigital"))
+        links.addWidget(donate_btn)
+        links.addStretch(1)
+        self.v_layout.addLayout(links)
 
-        feedback_frame = ctk.CTkFrame(tab, fg_color="transparent")
-        feedback_frame.pack(padx=15, anchor="w")
-        ctk.CTkLabel(feedback_frame, text="feedback@mousewheeldigital.com",
-                      font=ctk.CTkFont(size=12)).pack(side="left")
-        ctk.CTkButton(feedback_frame, text="Copy", width=50, height=24,
-                       fg_color="gray30",
-                       command=self._copy_feedback_email).pack(side="left", padx=8)
+        credits = CaptionLabel(t("about.credits"), self.container)
+        credits.setTextColor("#666666", "#B0B0B0")
+        self.v_layout.addWidget(credits)
+        self.v_layout.addStretch(1)
 
-        # GitHub
-        ctk.CTkButton(tab, text="GitHub: MorlachAU/DisplayPal", width=240,
-                       fg_color="transparent", border_width=1, border_color="gray",
-                       command=lambda: __import__("webbrowser").open(
-                           "https://github.com/MorlachAU/DisplayPal")).pack(pady=(10, 5))
+    def _copy_email(self):
+        QApplication.clipboard().setText("feedback@mousewheeldigital.com")
+        self.win.show_info(t("about.copied"))
 
-        # Credits
-        ctk.CTkLabel(tab, text="Built with the assistance of Claude Code by Anthropic",
-                      text_color="gray", font=ctk.CTkFont(size=10)).pack(pady=(10, 5))
+    def _check_update(self):
+        self.win.show_info(t("about.checking_update"))
+        check_for_update(lambda version, url: self.updateResult.emit(version, url))
 
-    def _copy_feedback_email(self):
-        """Copy feedback email to clipboard."""
-        if self._root:
-            self._root.clipboard_clear()
-            self._root.clipboard_append("feedback@mousewheeldigital.com")
+    def _handle_update_result(self, version, url):
+        if version and url:
+            dlg = UpdateDialog(version, url, self.win)
+            dlg.exec()
+        else:
+            self.win.show_info(t("about.up_to_date"))
+
+
+class SettingsWindow(FluentWindow):
+    """Twinkle Tray style Windows 11 Fluent settings window."""
+
+    def __init__(self, config, profile_manager, hk=None, sm=None, stats=None, app_detector=None):
+        super().__init__()
+        self.config = config
+        self.pm = profile_manager
+        self.hk = hk
+        self.sm = sm
+        self.stats = stats
+        self._app_detector = app_detector
+        self._force_quit = False
+        self._dispatcher = HardwareDispatcher(debounce_ms=40, parent=self)
+
+        # Callbacks wired by main.py
+        self._on_profiles_changed = None
+        self._on_language_changed = None
+        self._on_debug_changed = None
+
+        self._init_window()
+        self._build_pages()
+
+    def _init_window(self):
+        self.setWindowTitle(t("settings.title"))
+        self.resize(920, 660)
+        self.setMinimumSize(780, 560)
+
+        icon_path = Path(__file__).parent.parent / "assets" / "icon.ico"
+        if not icon_path.exists():
+            icon_path = Path(__file__).parent.parent / "assets" / "mousewheel_logo.png"
+        if icon_path.exists():
+            self.setWindowIcon(QIcon(str(icon_path)))
+
+        self.navigationInterface.setExpandWidth(210)
+        self.apply_mica(self.config.get("mica_enabled", False))
+        self._center_on_screen()
+
+    def _center_on_screen(self):
+        screen = QApplication.primaryScreen()
+        if not screen:
+            return
+        avail = screen.availableGeometry()
+        x = avail.center().x() - self.width() // 2
+        y = avail.center().y() - self.height() // 2
+        self.move(x, y)
+
+    def _build_pages(self):
+        self.general_page = _GeneralPage(self)
+        self.profiles_page = _ProfilesPage(self)
+        self.schedule_page = _SchedulePage(self)
+        self.apps_page = _AppsPage(self)
+        self.hotkeys_page = _HotkeysPage(self)
+        self.stats_page = _StatsPage(self)
+        self.about_page = _AboutPage(self)
+
+        self.addSubInterface(self.general_page, safe_icon("SETTING", FIF.SETTING), t("settings.tabs.general"))
+        self.addSubInterface(self.profiles_page, safe_icon("BRIGHTNESS", FIF.BRIGHTNESS), t("settings.tabs.profiles"))
+        self.addSubInterface(self.schedule_page, safe_icon("DATE_TIME", FIF.CALENDAR), t("settings.tabs.schedule"))
+        self.addSubInterface(self.apps_page, safe_icon("APPLICATION", FIF.HOME), t("settings.tabs.apps"))
+        self.addSubInterface(self.hotkeys_page, safe_icon("KEYBOARD_CLASSIC", FIF.EDIT), t("settings.tabs.hotkeys"))
+        self.addSubInterface(self.stats_page, safe_icon("PIE_SINGLE", FIF.INFO), t("settings.tabs.stats"))
+
+        # Bottom-left Debug Mode toggle icon (mirrors Twinkle Tray screenshots 3 & 4)
+        self.navigationInterface.addItem(
+            routeKey="debugToggle",
+            icon=safe_icon("DEVELOPER_TOOLS", FIF.INFO),
+            text=t("general.debug_mode"),
+            onClick=lambda: self.set_debug_mode(not display.is_debug_mode()),
+            selectable=False,
+            tooltip=t("debug.nav_tooltip"),
+            position=NavigationItemPosition.BOTTOM,
+        )
+        self.addSubInterface(
+            self.about_page,
+            safe_icon("INFO", FIF.INFO),
+            t("settings.tabs.about"),
+            position=NavigationItemPosition.BOTTOM,
+        )
+
+    def _profile_display_names(self):
+        return [t_profile(n) for n in self.pm.get_profile_names()]
+
+    def _display_to_key(self, display_name):
+        for n in self.pm.get_profile_names():
+            if t_profile(n) == display_name:
+                return n
+        return display_name
+
+    def apply_mica(self, enabled):
+        if hasattr(self, "setMicaEffectEnabled"):
+            try:
+                self.setMicaEffectEnabled(bool(enabled))
+            except Exception:
+                pass
+
+    def set_debug_mode(self, enabled):
+        """Toggle Debug / Dry-Run Mode across the entire app without touching hardware."""
+        enabled = bool(enabled)
+        display.set_debug_mode(enabled)
+        self.config.set("debug_mode", enabled)
+
+        self.general_page.debug_card.setChecked(enabled)
+        for page in (
+            self.general_page,
+            self.profiles_page,
+            self.schedule_page,
+            self.apps_page,
+            self.hotkeys_page,
+            self.stats_page,
+            self.about_page,
+        ):
+            page.sync_debug_banner()
+
+        self.general_page.refresh_status_async()
+        self.profiles_page._load_refresh_rates_async()
+
+        if self._on_debug_changed:
+            self._on_debug_changed(enabled)
+
+        if enabled:
+            self.show_warning(t("debug.enabled_toast"))
+        else:
+            self.show_info(t("debug.disabled_toast"))
+
+    def notify_profiles_changed(self):
+        self.schedule_page.refresh_profile_options()
+        self.apps_page.refresh_profile_options()
+        if self._on_profiles_changed:
+            self._on_profiles_changed()
+
+    def show_info(self, text):
+        InfoBar.success(
+            title="",
+            content=text,
+            parent=self,
+            position=InfoBarPosition.TOP_RIGHT,
+            duration=2400,
+        )
+
+    def show_warning(self, text):
+        InfoBar.warning(
+            title="",
+            content=text,
+            parent=self,
+            position=InfoBarPosition.TOP_RIGHT,
+            duration=3200,
+        )
+
+    def show_window(self, page_key=None):
+        """Bring the settings window to the front without flashing."""
+        if page_key == "general":
+            self.switchTo(self.general_page)
+        if not self.isVisible():
+            self.show()
+        self.showNormal()
+        self.raise_()
+        self.activateWindow()
+        self.general_page.refresh_status_async()
+        self.stats_page.refresh_stats()
+
+    def closeEvent(self, event):
+        """Hide to tray instead of destroying — prevents black window flash on close."""
+        if self._force_quit:
+            event.accept()
+        else:
+            self.hide()
+            event.ignore()

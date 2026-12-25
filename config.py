@@ -38,6 +38,9 @@ DEFAULTS = {
         "sunset_profile": "Code",
     },
     "language": "en",
+    "theme": "auto",
+    "mica_enabled": False,
+    "debug_mode": False,
     "app_aware_enabled": True,
     "game_detect_profile": "Game",
     "productivity_detect_enabled": False,
@@ -80,16 +83,19 @@ class Config:
 
     def load(self):
         """Load config from disk, deep-merging with defaults."""
+        import i18n
         with self._lock:
+            defaults = copy.deepcopy(DEFAULTS)
+            defaults["language"] = i18n.detect_system_language()
             if self._path.exists():
                 try:
                     with open(self._path, "r", encoding="utf-8") as f:
                         loaded = json.load(f)
-                    self._data = self._deep_merge(copy.deepcopy(DEFAULTS), loaded)
+                    self._data = self._deep_merge(defaults, loaded)
                 except (json.JSONDecodeError, OSError):
-                    self._data = copy.deepcopy(DEFAULTS)
+                    self._data = defaults
             else:
-                self._data = copy.deepcopy(DEFAULTS)
+                self._data = defaults
             self._save_unlocked()
 
     def save(self):
@@ -100,7 +106,7 @@ class Config:
     def _save_unlocked(self):
         """Save without acquiring lock (caller must hold lock)."""
         with open(self._path, "w", encoding="utf-8") as f:
-            json.dump(self._data, f, indent=2)
+            json.dump(self._data, f, indent=2, ensure_ascii=False)
 
     def get(self, key, default=None):
         """Get a top-level config value."""

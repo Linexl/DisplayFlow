@@ -1,14 +1,20 @@
 """
-DisplayPal — System Tray
-pystray-based tray icon with profile switching menu and per-profile colours.
+DisplayPal — Fluent System Tray
+QSystemTrayIcon + qfluentwidgets SystemTrayMenu with Twinkle Tray style left-click flyout.
 """
 
-import threading
 from pathlib import Path
-from PIL import Image, ImageDraw
-import pystray
+from PySide6.QtCore import QObject, Qt, Signal
+from PySide6.QtGui import QColor, QIcon, QPainter, QPen, QPixmap
+from PySide6.QtWidgets import QSystemTrayIcon
+from qfluentwidgets import Action, FluentIcon as FIF, RoundMenu, SystemTrayMenu
+import display
+from i18n import t, t_profile
+from ui.fluent_components import safe_icon
+from ui.workers import run_async
 
-# Profile icon colours
+
+# Profile icon colours (R, G, B)
 PROFILE_COLOURS = {
     "Work": (80, 140, 255),    # Blue
     "Code": (255, 180, 50),    # Amber
@@ -17,313 +23,374 @@ PROFILE_COLOURS = {
 }
 DEFAULT_COLOUR = (100, 180, 255)
 LOCK_COLOUR = (220, 50, 50)
-
-# Cache the MouseWheel logo
-_logo_cache = {}
+DEBUG_COLOUR = (255, 185, 0)
 
 
-def _load_logo(size):
-    """Load and cache the MouseWheel logo at a given size."""
-    if size in _logo_cache:
-        return _logo_cache[size]
-    logo_path = Path(__file__).parent / "assets" / "mousewheel_logo.png"
-    if logo_path.exists():
-        logo = Image.open(str(logo_path)).convert("RGBA")
-        # Fit logo into the icon area (with padding for the ring)
-        logo_size = int(size * 0.6)
-        logo = logo.resize((logo_size, logo_size), Image.LANCZOS)
-        _logo_cache[size] = logo
-        return logo
-    return None
+def _render_tray_icon(colour, size=64, locked=False, debug_mode=False):
+    """Render a crisp HiDPI tray icon with coloured ring, logo, and status dots."""
+    pixmap = QPixmap(size, size)
+    pixmap.fill(Qt.transparent)
 
+    painter = QPainter(pixmap)
+    painter.setRenderHint(QPainter.Antialiasing)
+    painter.setRenderHint(QPainter.SmoothPixmapTransform)
 
-def _generate_icon(colour, size=64, locked=False):
-    """Generate a tray icon with coloured ring and MouseWheel logo."""
-    img = Image.new("RGBA", (size, size), (0, 0, 0, 0))
-    draw = ImageDraw.Draw(img)
-
-    # Coloured ring background
     margin = size // 16
     ring_width = max(3, size // 10)
-    draw.ellipse([margin, margin, size - margin, size - margin],
-                 fill=colour + (255,))
 
-    # Dark inner circle (logo background)
+    # Outer coloured ring
+    painter.setPen(Qt.NoPen)
+    painter.setBrush(QColor(*colour))
+    painter.drawEllipse(margin, margin, size - margin * 2, size - margin * 2)
+
+    # Dark inner circle
     inner_margin = margin + ring_width
-    draw.ellipse([inner_margin, inner_margin,
-                  size - inner_margin, size - inner_margin],
-                 fill=(20, 25, 35, 255))
+    painter.setBrush(QColor(20, 25, 35))
+    painter.drawEllipse(
+        inner_margin,
+        inner_margin,
+        size - inner_margin * 2,
+        size - inner_margin * 2,
+    )
 
-    # Paste MouseWheel logo in center
-    logo = _load_logo(size)
-    if logo:
-        lx = (size - logo.width) // 2
-        ly = (size - logo.height) // 2
-        img.paste(logo, (lx, ly), logo)
+    # MouseWheel logo in center
+    logo_path = Path(__file__).parent / "assets" / "mousewheel_logo.png"
+    if logo_path.exists():
+        logo = QPixmap(str(logo_path))
+        if not logo.isNull():
+            logo_size = int(size * 0.6)
+            scaled = logo.scaled(
+                logo_size, logo_size, Qt.KeepAspectRatio, Qt.SmoothTransformation
+            )
+            lx = (size - scaled.width()) // 2
+            ly = (size - scaled.height()) // 2
+            painter.drawPixmap(lx, ly, scaled)
 
-    # Lock indicator (small red dot in bottom-right)
+    # Lock indicator (red dot, bottom-right)
     if locked:
-        lr = size * 0.14
-        lx = size - margin - lr * 1.5
-        ly = size - margin - lr * 1.5
-        draw.ellipse([lx, ly, lx + lr * 2, ly + lr * 2],
-                     fill=LOCK_COLOUR + (255,),
-                     outline=(255, 255, 255, 200), width=max(1, size // 32))
+        d = int(size * 0.28)
+        x = size - margin - d
+        y = size - margin - d
+        painter.setBrush(QColor(*LOCK_COLOUR))
+        painter.setPen(QPen(QColor(255, 255, 255, 220), max(1, size // 32)))
+        painter.drawEllipse(x, y, d, d)
 
-    return img
+    # Debug mode indicator (amber dot, top-right)
+    if debug_mode:
+        d = int(size * 0.26)
+        x = size - margin - d
+        y = margin
+        painter.setBrush(QColor(*DEBUG_COLOUR))
+        painter.setPen(QPen(QColor(20, 20, 20, 220), max(1, size // 32)))
+        painter.drawEllipse(x, y, d, d)
+
+    painter.end()
+    return QIcon(pixmap)
 
 
-class TrayApp:
-    def __init__(self, profile_manager, config, on_settings=None, on_quit=None):
+class TrayApp(QObject):
+    """Fluent system tray controller with thread-safe signals for background threads."""
+
+    profile_switched_signal = Signal(str)
+    lock_changed_signal = Signal(bool)
+    notify_signal = Signal(str, str)
+    update_available_signal = Signal(str, str)
+
+    def __init__(self, profile_manager, config, flyout=None, on_settings=None, on_quit=None, parent=None):
+        super().__init__(parent)
         self.pm = profile_manager
         self.config = config
+        self.flyout = flyout
         self._on_settings = on_settings
         self._on_quit = on_quit
-        self._icon = None
-        self._thread = None
 
-        # Generate icons for all profiles
-        self._icons = {}
-        self._icons_locked = {}
-        self._default_icon = _generate_icon(DEFAULT_COLOUR)
-        self._rebuild_icons()
+        self._tray = QSystemTrayIcon(self)
+        self._icon_cache = {}
+        self._cached_display_info = []  # list of (dev_name, dev_desc, cur_res, native_res, avail_res)
+        self._menu = None
 
-    def _rebuild_icons(self):
-        """Regenerate icons for all current profiles."""
-        for name in self.pm.get_profile_names():
-            if name not in self._icons:
-                colour = PROFILE_COLOURS.get(name, DEFAULT_COLOUR)
-                self._icons[name] = _generate_icon(colour)
-                self._icons_locked[name] = _generate_icon(colour, locked=True)
+        self.profile_switched_signal.connect(self._handle_profile_switched)
+        self.lock_changed_signal.connect(self._handle_lock_changed)
+        self.notify_signal.connect(self._handle_notify)
+
+        self._tray.activated.connect(self._on_activated)
+
+    def start(self):
+        """Show tray icon and warm up display resolution cache asynchronously."""
+        self._update_icon()
+        self._tray.show()
+        self.refresh_displays_async()
+
+    def stop(self):
+        """Hide tray icon immediately (avoids ghost icons on exit)."""
+        self._tray.hide()
 
     def refresh_profiles(self):
-        """Called when profiles are added/removed. Rebuilds icons and updates menu."""
-        self._rebuild_icons()
+        """Called when profiles are added/removed/renamed."""
+        self._icon_cache.clear()
         self._update_icon()
+        if self.flyout:
+            self.flyout.refresh_state()
 
-    def _get_icon_for_profile(self, name):
-        """Get the appropriate icon for a profile, considering lock state."""
+    def refresh_language(self):
+        """Refresh tooltip and flyout labels after a live language change."""
+        self._update_icon()
+        if self.flyout:
+            self.flyout.refresh_state()
+
+    def refresh_debug_state(self):
+        """Refresh icon badge, tooltip, and flyout after debug mode toggles."""
+        self._icon_cache.clear()
+        self._update_icon()
+        self.refresh_displays_async()
+        if self.flyout:
+            self.flyout.refresh_state()
+            self.flyout.refresh_monitors_async()
+
+    def refresh_displays_async(self, notify=False):
+        """Refresh cached displays & resolutions off the UI thread."""
+        def collect():
+            devices = display.get_active_display_devices()
+            result = []
+            for dev_name, dev_desc in devices:
+                cur = display.get_resolution(dev_name)
+                native = display.get_native_resolution(dev_name)
+                avail = display.get_available_resolutions(dev_name, min_height=720)
+                result.append((dev_name, dev_desc, cur, native, avail))
+            monitors = display.refresh_monitors()
+            return result, monitors
+
+        def on_done(payload):
+            if payload is None:
+                return
+            res_info, monitors = payload
+            self._cached_display_info = res_info
+            if self.flyout:
+                self.flyout._apply_monitor_snapshot(monitors)
+            if notify:
+                self.notify_signal.emit(t("app.name"), t("tray.monitors_refreshed"))
+
+        run_async(collect, on_result=on_done)
+
+    def update_tooltip(self, profile_name):
+        """Thread-safe entrypoint invoked from ProfileManager.on_switch."""
+        self.profile_switched_signal.emit(profile_name)
+
+    def _get_icon(self, profile_name):
         locked = self.pm.is_locked()
-        if locked:
-            return self._icons_locked.get(name, self._default_icon)
-        return self._icons.get(name, self._default_icon)
+        debug_on = display.is_debug_mode()
+        key = (profile_name, locked, debug_on)
+        if key not in self._icon_cache:
+            colour = PROFILE_COLOURS.get(profile_name, DEFAULT_COLOUR)
+            self._icon_cache[key] = _render_tray_icon(
+                colour, size=64, locked=locked, debug_mode=debug_on
+            )
+        return self._icon_cache[key]
 
-    def _build_menu(self):
-        """Build the tray context menu (static, used at startup)."""
-        return pystray.Menu(lambda: self._build_menu_items())
+    def _build_title(self, profile_name):
+        flags = []
+        if self.pm.is_locked():
+            flags.append(t("general.locked"))
+        if display.is_debug_mode():
+            flags.append("DEBUG")
+        suffix = f" [{' | '.join(flags)}]" if flags else ""
+        return f"{t('app.name')} - {t_profile(profile_name)}{suffix}"
 
-    def _build_menu_items(self):
-        """Build menu items dynamically — called each time the menu opens."""
-        items = []
-        for name in self.pm.get_profile_names():
-            items.append(
-                pystray.MenuItem(
-                    name,
-                    self._make_switch_handler(name),
-                    checked=lambda item, n=name: self.pm.get_active() == n,
-                    radio=True,
-                )
+    def _update_icon(self):
+        active = self.pm.get_active()
+        self._tray.setIcon(self._get_icon(active))
+        self._tray.setToolTip(self._build_title(active))
+
+    def _handle_profile_switched(self, profile_name):
+        self._update_icon()
+        if self.flyout:
+            self.flyout.refresh_state()
+        if self.config.get("notifications_enabled", True):
+            self._tray.showMessage(
+                t("app.name"),
+                t("first_run.notification_switch", name=t_profile(profile_name)),
+                QSystemTrayIcon.Information,
+                2500,
             )
 
-        items.append(pystray.MenuItem(
-            "Ambient",
-            self._on_ambient_click,
-            checked=lambda item: self.config.get("ambient_mode", False),
-        ))
+    def _handle_lock_changed(self, _locked):
+        self._update_icon()
+        if self.flyout:
+            self.flyout.refresh_state()
+
+    def _handle_notify(self, title, message):
+        self._tray.showMessage(title, message, QSystemTrayIcon.Information, 3000)
+
+    def _on_activated(self, reason):
+        if reason == QSystemTrayIcon.ActivationReason.Trigger:
+            if self.flyout:
+                self.flyout.toggle_popup(self._tray.geometry())
+        elif reason == QSystemTrayIcon.ActivationReason.DoubleClick:
+            if self._on_settings:
+                self._on_settings()
+        elif reason == QSystemTrayIcon.ActivationReason.Context:
+            self._show_context_menu()
+
+    def _show_context_menu(self):
+        menu = SystemTrayMenu(title="")
+        menu.setObjectName("trayContextMenu")
+
+        # Profiles submenu
+        active = self.pm.get_active()
+        profiles_menu = RoundMenu(t("tray.profiles"), menu)
+        profiles_menu.setIcon(safe_icon("PALETTE", FIF.HOME))
+        for name in self.pm.get_profile_names():
+            label = f"●  {t_profile(name)}" if name == active else f"    {t_profile(name)}"
+            act = Action(label, profiles_menu)
+            act.triggered.connect(lambda checked=False, n=name: run_async(lambda: self.pm.switch(n, force=True)))
+            profiles_menu.addAction(act)
+        menu.addMenu(profiles_menu)
+
+        # Ambient toggle
+        ambient_on = bool(self.config.get("ambient_mode", False))
+        ambient_label = f"✓  {t('tray.ambient')}" if ambient_on else t("tray.ambient")
+        ambient_act = Action(safe_icon("BRIGHTNESS", FIF.BRIGHTNESS), ambient_label, menu)
+        ambient_act.triggered.connect(self._on_ambient_click)
+        menu.addAction(ambient_act)
 
         # Brightness submenu
-        items.append(pystray.MenuItem(
-            "Brightness",
-            pystray.Menu(
-                pystray.MenuItem("+15%  (coarse)", lambda i, it: self._nudge_brightness(15)),
-                pystray.MenuItem("+5%  (fine)",   lambda i, it: self._nudge_brightness(5)),
-                pystray.MenuItem("-5%  (fine)",   lambda i, it: self._nudge_brightness(-5)),
-                pystray.MenuItem("-15% (coarse)", lambda i, it: self._nudge_brightness(-15)),
+        b_menu = RoundMenu(t("tray.brightness"), menu)
+        b_menu.setIcon(safe_icon("BRIGHTNESS", FIF.BRIGHTNESS))
+        for key, delta in (
+            ("nudge.brightness_up_coarse", 15),
+            ("nudge.brightness_up_fine", 5),
+            ("nudge.brightness_down_fine", -5),
+            ("nudge.brightness_down_coarse", -15),
+        ):
+            act = Action(t(key), b_menu)
+            act.triggered.connect(lambda checked=False, d=delta: self._nudge_brightness(d))
+            b_menu.addAction(act)
+        menu.addMenu(b_menu)
+
+        # Colour temp submenu
+        c_menu = RoundMenu(t("tray.colour_temp"), menu)
+        c_menu.setIcon(safe_icon("CONSTRACT", FIF.CONSTRACT))
+        for key, delta in (
+            ("nudge.colour_warmer_coarse", -500),
+            ("nudge.colour_warmer_fine", -200),
+            ("nudge.colour_cooler_fine", 200),
+            ("nudge.colour_cooler_coarse", 500),
+        ):
+            act = Action(t(key), c_menu)
+            act.triggered.connect(lambda checked=False, d=delta: self._nudge_colour(d))
+            c_menu.addAction(act)
+        menu.addMenu(c_menu)
+
+        # Resolution submenu (from cached data so menu opens instantaneously)
+        if self._cached_display_info:
+            res_menu = RoundMenu(t("tray.resolution"), menu)
+            res_menu.setIcon(safe_icon("DESKTOP", FIF.VIDEO))
+            if len(self._cached_display_info) == 1:
+                dev_name, _desc, cur, native, avail = self._cached_display_info[0]
+                self._populate_resolution_menu(res_menu, dev_name, cur, native, avail)
+            else:
+                for dev_name, dev_desc, cur, native, avail in self._cached_display_info:
+                    sub_title = dev_desc or dev_name
+                    if cur:
+                        sub_title += f" ({cur[0]}x{cur[1]})"
+                    sub = RoundMenu(sub_title, res_menu)
+                    self._populate_resolution_menu(sub, dev_name, cur, native, avail)
+                    res_menu.addMenu(sub)
+            menu.addMenu(res_menu)
+
+        menu.addSeparator()
+
+        # Panic & Lock
+        panic_act = Action(safe_icon("SPEED_HIGH", FIF.HOME), t("tray.panic"), menu)
+        panic_act.triggered.connect(lambda: run_async(lambda: self.pm.switch("Work", force=True)))
+        menu.addAction(panic_act)
+
+        lock_text = t("tray.unlock_profile") if self.pm.is_locked() else t("tray.lock_profile")
+        lock_icon = safe_icon("UNLOCK", FIF.PIN) if self.pm.is_locked() else safe_icon("LOCK", FIF.PIN)
+        lock_act = Action(lock_icon, lock_text, menu)
+        lock_act.triggered.connect(self._on_lock_click)
+        menu.addAction(lock_act)
+
+        menu.addSeparator()
+
+        # Refresh displays + Settings (matches Twinkle Tray screenshot 1)
+        refresh_act = Action(safe_icon("SYNC", FIF.SYNC), t("tray.refresh_monitors"), menu)
+        refresh_act.triggered.connect(lambda: self.refresh_displays_async(notify=True))
+        menu.addAction(refresh_act)
+
+        settings_act = Action(safe_icon("SETTING", FIF.SETTING), t("tray.settings"), menu)
+        settings_act.triggered.connect(lambda: self._on_settings() if self._on_settings else None)
+        menu.addAction(settings_act)
+
+        menu.addSeparator()
+
+        quit_act = Action(safe_icon("POWER_BUTTON", FIF.CLOSE), t("tray.quit"), menu)
+        quit_act.triggered.connect(lambda: self._on_quit() if self._on_quit else None)
+        menu.addAction(quit_act)
+
+        self._menu = menu
+        from PySide6.QtGui import QCursor
+        menu.exec(QCursor.pos())
+
+    def _populate_resolution_menu(self, menu, device_name, cur_res, native_res, avail_res):
+        for w, h in avail_res:
+            label = f"{w} x {h}"
+            if native_res and (w, h) == native_res:
+                label += t("tray.recommended")
+            if cur_res == (w, h):
+                label = f"●  {label}"
+            act = Action(label, menu)
+            act.triggered.connect(
+                lambda checked=False, rw=w, rh=h, dn=device_name: self._set_resolution_async(rw, rh, dn)
             )
-        ))
+            menu.addAction(act)
 
-        # Colour temperature submenu (warmer = lower Kelvin, cooler = higher)
-        items.append(pystray.MenuItem(
-            "Colour Temp",
-            pystray.Menu(
-                pystray.MenuItem("Warmer (coarse, -500K)", lambda i, it: self._nudge_colour(-500)),
-                pystray.MenuItem("Warmer (fine, -200K)",   lambda i, it: self._nudge_colour(-200)),
-                pystray.MenuItem("Cooler (fine, +200K)",   lambda i, it: self._nudge_colour(200)),
-                pystray.MenuItem("Cooler (coarse, +500K)", lambda i, it: self._nudge_colour(500)),
-            )
-        ))
+    def _set_resolution_async(self, width, height, device_name):
+        def do_set():
+            ok = display.set_resolution(width, height, device_name)
+            return ok
 
-        # Resolution submenu — adapts to single vs multi-monitor
-        import display
-        active_displays = display.get_active_display_devices()
-
-        if len(active_displays) <= 1:
-            # Single display — flat list
-            device_name = active_displays[0][0] if active_displays else None
-            res_items = self._build_resolution_items(device_name)
-            if res_items:
-                items.append(pystray.MenuItem("Resolution", pystray.Menu(*res_items)))
-        else:
-            # Multi-monitor — per-display submenus
-            display_subs = []
-            for dev_name, dev_desc in active_displays:
-                current = display.get_resolution(dev_name)
-                label = f"{dev_desc}" if dev_desc else dev_name
-                if current:
-                    label += f" ({current[0]}x{current[1]})"
-                sub_items = self._build_resolution_items(dev_name)
-                if sub_items:
-                    display_subs.append(
-                        pystray.MenuItem(label, pystray.Menu(*sub_items)))
-            if display_subs:
-                items.append(pystray.MenuItem("Resolution", pystray.Menu(*display_subs)))
-
-        lock_text = "Unlock Profile" if self.pm.is_locked() else "Lock Profile"
-
-        items.extend([
-            pystray.Menu.SEPARATOR,
-            pystray.MenuItem("PANIC! (Work mode)", self._on_panic_click),
-            pystray.MenuItem(lock_text, self._on_lock_click),
-            pystray.Menu.SEPARATOR,
-            pystray.MenuItem("Settings", self._on_settings_click),
-            pystray.Menu.SEPARATOR,
-            pystray.MenuItem("Quit", self._on_quit_click),
-        ])
-        return items
-
-    def _make_switch_handler(self, profile_name):
-        """Create a menu handler for switching to a specific profile."""
-        def handler(icon, item):
-            # Manual switch always forces (bypasses lock)
-            self.pm.switch(profile_name, force=True)
-        return handler
+        run_async(do_set, on_result=lambda ok: self.refresh_displays_async() if ok else None)
 
     def _nudge_brightness(self, delta):
-        """Nudge brightness by delta. Temporary — not saved to profile."""
-        import display
-        new_value = display.nudge_brightness(delta)
-        if new_value is not None and self._icon:
-            active = self.pm.get_active()
-            self._icon.title = f"DisplayPal - {active} | Brightness {new_value}%"
-            try:
-                self._icon.update_menu()
-            except Exception:
-                pass
+        def do_nudge():
+            return display.nudge_brightness(delta)
+
+        def on_done(val):
+            if val is not None:
+                active = self.pm.get_active()
+                self._tray.setToolTip(
+                    t("tray.tooltip_brightness", profile=t_profile(active), brightness=val)
+                )
+                if self.flyout:
+                    self.flyout.refresh_monitors_async()
+
+        run_async(do_nudge, on_result=on_done)
 
     def _nudge_colour(self, delta):
-        """Nudge colour temperature by delta Kelvin. Temporary — not saved to profile."""
-        import display
-        new_value = display.nudge_colour_temperature(delta)
-        if new_value is not None and self._icon:
-            active = self.pm.get_active()
-            self._icon.title = f"DisplayPal - {active} | {new_value}K"
-            try:
-                self._icon.update_menu()
-            except Exception:
-                pass
+        def do_nudge():
+            return display.nudge_colour_temperature(delta)
 
-    def _on_ambient_click(self, icon, item):
-        """Toggle ambient mode on/off. Enabling unlocks the profile so it can adjust."""
+        def on_done(val):
+            if val is not None:
+                active = self.pm.get_active()
+                self._tray.setToolTip(
+                    t("tray.tooltip_colour_temp", profile=t_profile(active), kelvin=val)
+                )
+                if self.flyout:
+                    self.flyout.refresh_state()
+
+        run_async(do_nudge, on_result=on_done)
+
+    def _on_ambient_click(self):
         current = self.config.get("ambient_mode", False)
         self.config.set("ambient_mode", not current)
         if not current:
-            # Turning ambient ON — unlock so it can adjust freely
             self.config.set("profile_lock", False)
             self._update_icon()
 
-    def _on_panic_click(self, icon, item):
-        """PANIC! Instantly switch to Work and close settings."""
-        self.pm.switch("Work", force=True)
-
-    def _build_resolution_items(self, device_name):
-        """Build resolution menu items for a specific display."""
-        import display
-        available = display.get_available_resolutions(device_name, min_height=720)
-        native = display.get_native_resolution(device_name)
-        res_items = []
-        for w, h in available:
-            label = f"{w} x {h}"
-            if native and (w, h) == native:
-                label += "  (Recommended)"
-            res_items.append(pystray.MenuItem(
-                label,
-                self._make_resolution_handler(w, h, device_name),
-                checked=lambda item, dn=device_name, rw=w, rh=h: (
-                    display.get_resolution(dn) == (rw, rh)),
-                radio=True,
-            ))
-        return res_items
-
-    def _make_resolution_handler(self, width, height, device_name=None):
-        """Create a handler for switching to a specific resolution."""
-        def handler(icon, item):
-            import display
-            display.set_resolution(width, height, device_name)
-        return handler
-
-    def _on_lock_click(self, icon, item):
+    def _on_lock_click(self):
         self.pm.toggle_lock()
         self._update_icon()
-
-    def _on_settings_click(self, icon, item):
-        if self._on_settings:
-            self._on_settings()
-
-    def _on_quit_click(self, icon, item):
-        if self._on_quit:
-            self._on_quit()
-
-    def start(self):
-        """Start the tray icon in a daemon thread."""
-        active = self.pm.get_active()
-        self._icon = pystray.Icon(
-            "DisplayPal",
-            self._get_icon_for_profile(active),
-            title=self._build_title(active),
-            menu=pystray.Menu(lambda: self._build_menu_items()),
-        )
-        self._thread = threading.Thread(target=self._icon.run, daemon=True)
-        self._thread.start()
-
-    def stop(self):
-        """Stop the tray icon."""
-        if self._icon:
-            try:
-                self._icon.stop()
-            except Exception:
-                pass
-
-    def _build_title(self, profile_name):
-        locked = " [LOCKED]" if self.pm.is_locked() else ""
-        return f"DisplayPal - {profile_name}{locked}"
-
-    def update_tooltip(self, profile_name):
-        """Update tray tooltip, icon, and force menu refresh when profile changes."""
-        if self._icon:
-            self._icon.title = self._build_title(profile_name)
-            self._icon.icon = self._get_icon_for_profile(profile_name)
-            # Force menu to rebuild with correct checkmarks
-            try:
-                self._icon.update_menu()
-            except Exception:
-                pass
-            # Show notification toast
-            if self.config.get("notifications_enabled", True):
-                try:
-                    self._icon.notify(
-                        f"Switched to {profile_name}",
-                        "DisplayPal"
-                    )
-                except Exception:
-                    pass
-
-    def _update_icon(self):
-        """Refresh the icon (e.g., after lock state change)."""
-        if self._icon:
-            active = self.pm.get_active()
-            self._icon.title = self._build_title(active)
-            self._icon.icon = self._get_icon_for_profile(active)
-            try:
-                self._icon.update_menu()
-            except Exception:
-                pass
+        if self.flyout:
+            self.flyout.refresh_state()

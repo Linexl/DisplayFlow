@@ -11,6 +11,59 @@ import threading
 
 
 # ============================================================
+# Debug / Dry-Run Mode (simulates hardware without side effects)
+# ============================================================
+
+_debug_mode = False
+_debug_lock = threading.Lock()
+_debug_log = []
+
+_mock_monitors = ["LQ25F165L (Simulated)", "Dell U2723QE (Simulated)"]
+_mock_brightness = {0: 75, 1: 60}
+_mock_refresh_rate = 60
+_mock_refresh_rates = [60, 100, 120, 144, 165]
+_mock_devices = [
+    ("\\\\.\\DISPLAY1", "LQ25F165L (Simulated)"),
+    ("\\\\.\\DISPLAY2", "Dell U2723QE (Simulated)"),
+]
+_mock_resolution = {
+    "\\\\.\\DISPLAY1": (1920, 1080),
+    "\\\\.\\DISPLAY2": (2560, 1440),
+}
+_mock_avail_resolutions = [(2560, 1440), (1920, 1080), (1600, 900), (1280, 720)]
+
+
+def _log_debug(msg):
+    """Append a debug entry (keeps latest 50 entries)."""
+    entry = f"[DEBUG] {msg}"
+    with _debug_lock:
+        _debug_log.append(entry)
+        if len(_debug_log) > 50:
+            del _debug_log[:-50]
+
+
+def set_debug_mode(enabled):
+    """Enable or disable debug (dry-run) mode."""
+    global _debug_mode
+    enabled = bool(enabled)
+    with _debug_lock:
+        _debug_mode = enabled
+    _log_debug(f"Debug mode {'enabled' if enabled else 'disabled'}")
+
+
+def is_debug_mode():
+    """Return True if debug (dry-run) mode is active."""
+    with _debug_lock:
+        return _debug_mode
+
+
+def get_debug_log():
+    """Return a copy of recent debug log entries."""
+    with _debug_lock:
+        return list(_debug_log)
+
+
+# ============================================================
 # Gamma Ramp (colour temperature)
 # ============================================================
 
@@ -120,6 +173,11 @@ def set_colour_temperature(kelvin):
     """Set display colour temperature in Kelvin (1200 - 6500)."""
     global _current_kelvin
     kelvin = max(1200, min(6500, kelvin))
+    if is_debug_mode():
+        with _kelvin_lock:
+            _current_kelvin = kelvin
+        _log_debug(f"set_colour_temperature({kelvin}K)")
+        return True
     r, g, b = kelvin_to_rgb(kelvin)
     ramp = _build_gamma_ramp(r, g, b)
     result = _set_gamma_ramp(ramp)
@@ -165,12 +223,46 @@ def _get_displays():
 
 def get_monitor_count():
     """Return number of detected displays."""
+    if is_debug_mode():
+        return len(_mock_monitors)
     return len(_get_displays())
+
+
+def get_monitors_info():
+    """Return list of dicts with index, name, and brightness for each display."""
+    if is_debug_mode():
+        with _debug_lock:
+            return [
+                {"index": i, "name": name, "brightness": _mock_brightness.get(i, 70)}
+                for i, name in enumerate(_mock_monitors)
+            ]
+    displays = _get_displays()
+    info = []
+    for i, name in enumerate(displays):
+        try:
+            b = get_brightness(monitor_index=i)
+        except Exception:
+            b = None
+        info.append({"index": i, "name": name, "brightness": b})
+    return info
+
+
+def refresh_monitors():
+    """Clear cached monitor list (unless in debug mode) and return fresh info."""
+    global _cached_displays
+    if not is_debug_mode():
+        with _monitor_lock:
+            _cached_displays = None
+    return get_monitors_info()
 
 
 def get_brightness(monitor_index=None):
     """Read current brightness (0-100). Returns None on failure.
     Works on both laptop screens (WMI) and external monitors (DDC/CI)."""
+    if is_debug_mode():
+        with _debug_lock:
+            idx = monitor_index if monitor_index is not None else 0
+            return _mock_brightness.get(idx, 70)
     try:
         import screen_brightness_control as sbc
         displays = _get_displays()
@@ -192,6 +284,18 @@ def set_brightness(value, monitor_index=None):
     """Set brightness (0-100). If monitor_index is None, sets all displays.
     Works on both laptop screens (WMI) and external monitors (DDC/CI)."""
     value = max(0, min(100, value))
+    if is_debug_mode():
+        with _debug_lock:
+            if monitor_index is not None:
+                if 0 <= monitor_index < len(_mock_monitors):
+                    _mock_brightness[monitor_index] = value
+                else:
+                    return False
+            else:
+                for i in range(len(_mock_monitors)):
+                    _mock_brightness[i] = value
+        _log_debug(f"set_brightness({value}%, monitor={monitor_index})")
+        return True
     try:
         import screen_brightness_control as sbc
         displays = _get_displays()
@@ -241,6 +345,12 @@ def nudge_colour_temperature(delta):
 def apply_profile(brightness, colour_temp, transition_ms=0):
     """Apply brightness and colour temperature together.
     If transition_ms > 0, gradually interpolate over that duration."""
+    if is_debug_mode():
+        b_ok = set_brightness(brightness)
+        c_ok = set_colour_temperature(colour_temp)
+        _log_debug(f"apply_profile(brightness={brightness}%, colour_temp={colour_temp}K, transition_ms={transition_ms})")
+        return b_ok and c_ok
+
     if transition_ms <= 0:
         b_ok = set_brightness(brightness)
         time.sleep(0.05)  # small gap for I2C bus
@@ -267,13 +377,19 @@ def apply_profile(brightness, colour_temp, transition_ms=0):
 
 def check_ddc_available():
     """Check if brightness control is available. Returns (available, message)."""
+    from i18n import t
+    if is_debug_mode():
+        with _debug_lock:
+            count = len(_mock_monitors)
+            b = _mock_brightness.get(0, 75)
+        return True, t("debug.ddc_simulated", count=count, brightness=b)
     displays = _get_displays()
     if not displays:
-        return False, "No displays found. Check DDC/CI is enabled in your monitor OSD settings."
+        return False, t("first_run.ddc_fail")
     brightness = get_brightness()
     if brightness is not None:
-        return True, f"Brightness control working ({len(displays)} display(s)). Current: {brightness}%"
-    return False, "Displays detected but brightness control failed."
+        return True, t("first_run.ddc_ok", count=len(displays), brightness=brightness)
+    return False, t("first_run.ddc_error")
 
 
 # ============================================================
@@ -315,6 +431,9 @@ ENUM_CURRENT_SETTINGS = -1
 
 def get_refresh_rate():
     """Get current display refresh rate in Hz."""
+    if is_debug_mode():
+        with _debug_lock:
+            return _mock_refresh_rate
     dm = DEVMODE()
     dm.dmSize = ctypes.sizeof(DEVMODE)
     if _user32.EnumDisplaySettingsW(None, ENUM_CURRENT_SETTINGS, ctypes.byref(dm)):
@@ -324,6 +443,8 @@ def get_refresh_rate():
 
 def get_available_refresh_rates():
     """Get list of supported refresh rates at current resolution."""
+    if is_debug_mode():
+        return list(_mock_refresh_rates)
     dm_current = DEVMODE()
     dm_current.dmSize = ctypes.sizeof(DEVMODE)
     _user32.EnumDisplaySettingsW(None, ENUM_CURRENT_SETTINGS, ctypes.byref(dm_current))
@@ -344,6 +465,12 @@ def get_available_refresh_rates():
 
 def set_refresh_rate(hz):
     """Set display refresh rate. Returns True on success."""
+    global _mock_refresh_rate
+    if is_debug_mode():
+        with _debug_lock:
+            _mock_refresh_rate = hz
+        _log_debug(f"set_refresh_rate({hz}Hz)")
+        return True
     dm = DEVMODE()
     dm.dmSize = ctypes.sizeof(DEVMODE)
     if not _user32.EnumDisplaySettingsW(None, ENUM_CURRENT_SETTINGS, ctypes.byref(dm)):
@@ -366,6 +493,8 @@ _ChangeDisplaySettingsExW = _user32.ChangeDisplaySettingsExW
 
 def get_active_display_devices():
     """Return list of (device_name, description) for all active displays."""
+    if is_debug_mode():
+        return list(_mock_devices)
     displays = []
     dd = DISPLAY_DEVICE()
     dd.cb = ctypes.sizeof(DISPLAY_DEVICE)
@@ -380,6 +509,10 @@ def get_active_display_devices():
 def get_resolution(device_name=None):
     """Get current resolution as (width, height) for a specific display.
     If device_name is None, uses the primary display."""
+    if is_debug_mode():
+        with _debug_lock:
+            key = device_name or _mock_devices[0][0]
+            return _mock_resolution.get(key)
     dm = DEVMODE()
     dm.dmSize = ctypes.sizeof(DEVMODE)
     if _user32.EnumDisplaySettingsW(device_name, ENUM_CURRENT_SETTINGS, ctypes.byref(dm)):
@@ -391,6 +524,8 @@ def get_available_resolutions(device_name=None, min_height=720):
     """Get list of supported resolutions for a specific display.
     If device_name is None, uses the primary display.
     Returns list of (width, height) sorted highest first."""
+    if is_debug_mode():
+        return [r for r in _mock_avail_resolutions if r[1] >= min_height]
     resolutions = set()
     dm = DEVMODE()
     dm.dmSize = ctypes.sizeof(DEVMODE)
@@ -411,6 +546,12 @@ def get_native_resolution(device_name=None):
 def set_resolution(width, height, device_name=None):
     """Set display resolution. Returns True on success.
     If device_name is None, changes the primary display."""
+    if is_debug_mode():
+        with _debug_lock:
+            key = device_name or _mock_devices[0][0]
+            _mock_resolution[key] = (width, height)
+        _log_debug(f"set_resolution({width}x{height}, device={key})")
+        return True
     dm = DEVMODE()
     dm.dmSize = ctypes.sizeof(DEVMODE)
     if not _user32.EnumDisplaySettingsW(device_name, ENUM_CURRENT_SETTINGS, ctypes.byref(dm)):
@@ -445,6 +586,8 @@ def _store_expected_ramp(kelvin):
 def check_gamma_ramp_intact():
     """Check if the current gamma ramp matches what we set.
     Returns True if intact, False if it was reset (e.g., after monitor wake)."""
+    if is_debug_mode():
+        return True
     with _expected_ramp_lock:
         if _expected_ramp is None:
             return True

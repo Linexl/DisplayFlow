@@ -26,7 +26,9 @@ Built for anyone who switches between different activities on the same monitor a
 - **Brightness control** — Hardware backlight adjustment via DDC/CI (external monitors) and WMI (laptop screens)
 - **Colour temperature** — Direct gamma ramp control from 1200K (warm amber) to 6500K (neutral daylight)
 - **Refresh rate switching** — Change monitor refresh rate per profile (e.g., 60Hz for work, 100Hz+ for gaming)
-- **System tray app** — Minimal footprint, always one click away
+- **Windows 11 Fluent UI (Twinkle Tray style)** — Modern WinUI 3 settings window, light/dark/system theme, optional Mica blur, and a left-click tray quick flyout for instant per-monitor brightness & colour temperature sliders
+- **Debug / Dry-Run mode** — Preview and test UI changes without modifying real monitor hardware (`--debug` or toggle in Settings > General)
+- **System tray app** — Minimal footprint, always one click away (left-click for quick flyout, right-click for Fluent context menu)
 - **Manual nudges** — Quickly adjust brightness or colour temperature from the tray menu or hotkeys without editing profiles
 
 ### Automation
@@ -53,7 +55,7 @@ Built for anyone who switches between different activities on the same monitor a
 - **First-run system check** — Verifies DDC/CI, detects conflicts (f.lux), shows available refresh rates
 - **Auto-start with Windows** — Toggle in settings, managed via registry
 - **Automatic update checker** — Checks GitHub for new releases on startup and notifies you if an update is available
-- **Multi-language support** — English, German, French, Spanish, and Japanese included. Easy to add more via JSON translation files.
+- **Multi-language support** — English, Simplified Chinese (简体中文), German, French, Spanish, and Japanese included. Easy to add more via JSON translation files.
 - **Proper Windows installer** — Inno Setup installer with Start Menu shortcuts, desktop icon, and auto-start option
 
 ---
@@ -185,8 +187,8 @@ All values are fully customisable per profile.
 | Colour temperature | Win32 `SetDeviceGammaRamp` — same technique f.lux uses internally |
 | Refresh rate | Win32 `ChangeDisplaySettingsW` — system-level display mode change |
 | Sunrise/sunset | [astral](https://github.com/sffjunkie/astral) library — offline calculation, no internet needed after location is set |
-| System tray | [pystray](https://github.com/moses-palmer/pystray) |
-| Settings UI | [customtkinter](https://github.com/TomSchimansky/CustomTkinter) |
+| System tray | [PySide6](https://doc.qt.io/qtforpython-6/) `QSystemTrayIcon` + `SystemTrayMenu` & Twinkle Tray style flyout |
+| Settings UI | [PySide6-Fluent-Widgets](https://github.com/zhiyiYo/PyQt-Fluent-Widgets) (Windows 11 Fluent Design) |
 | Global hotkeys | [keyboard](https://github.com/boppreh/keyboard) |
 
 ---
@@ -274,7 +276,7 @@ To create a standalone executable:
 
 ```
 pip install pyinstaller
-pyinstaller --noconfirm --windowed --name "DisplayPal" --icon "assets/icon.ico" --add-data "assets;assets" --add-data "lang;lang" --collect-all customtkinter --hidden-import pystray._win32 main.py
+pyinstaller --noconfirm --windowed --name "DisplayPal" --icon "assets/icon.ico" --add-data "assets;assets" --add-data "lang;lang" --collect-all qfluentwidgets main.py
 ```
 
 The output will be in `dist/DisplayPal/`. Zip the entire folder for the portable distribution.
@@ -296,7 +298,7 @@ Translation files are simple JSON files in the `lang/` folder. To add a new lang
 3. Update the `_meta` section with the language name and your name as author
 4. Submit a pull request
 
-Current languages: English, German (Deutsch), French (Francais), Spanish (Espanol), Japanese.
+Current languages: English, Simplified Chinese (简体中文), German (Deutsch), French (Francais), Spanish (Espanol), Japanese.
 
 ---
 
