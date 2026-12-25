@@ -22,11 +22,16 @@
 
 一款 **Windows 10/11** 系统托盘显示器管理工具（**Fluent Design / Twinkle Tray** 风格），用于统一管理显示器亮度、色温、刷新率、定时计划与按前台应用自动切换场景。
 
-<p align="center">
-  <img src="docs/screenshots/flyout_zh.png" alt="托盘悬浮窗" width="270" valign="middle" />
-  &nbsp;&nbsp;
-  <img src="docs/screenshots/apps_zh.png" alt="应用感知设置界面" width="560" valign="middle" />
-</p>
+<table>
+  <tr>
+    <td align="center" valign="middle" width="35%">
+      <img src="docs/screenshots/flyout_zh.png" alt="托盘悬浮窗" width="92%" />
+    </td>
+    <td align="center" valign="middle" width="65%">
+      <img src="docs/screenshots/apps_zh.png" alt="应用感知设置界面" width="96%" />
+    </td>
+  </tr>
+</table>
 
 ### 主要特性
 
@@ -81,11 +86,16 @@ pyinstaller --noconfirm --windowed --name "DisplayFlow" --icon "assets/icon.ico"
 
 A **Windows 10/11** system tray display manager with a native **Fluent Design (Twinkle Tray style)** UI for unified control of brightness, colour temperature, refresh rate, solar/fixed schedules, and app-aware profile switching.
 
-<p align="center">
-  <img src="docs/screenshots/flyout_en.png" alt="Tray Flyout" width="270" valign="middle" />
-  &nbsp;&nbsp;
-  <img src="docs/screenshots/apps_en.png" alt="App-Aware Settings" width="560" valign="middle" />
-</p>
+<table>
+  <tr>
+    <td align="center" valign="middle" width="35%">
+      <img src="docs/screenshots/flyout_en.png" alt="Tray Flyout" width="92%" />
+    </td>
+    <td align="center" valign="middle" width="65%">
+      <img src="docs/screenshots/apps_en.png" alt="App-Aware Settings" width="96%" />
+    </td>
+  </tr>
+</table>
 
 ### Features
 

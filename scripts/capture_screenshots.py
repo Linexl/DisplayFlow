@@ -15,7 +15,8 @@ import sys
 import tempfile
 from pathlib import Path
 
-# Crisp HiDPI rendering before importing PySide6
+# Deterministic HiDPI rendering unaffected by CI virtual desktop resolution
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 os.environ.setdefault("QT_ENABLE_HIGHDPI_SCALING", "1")
 os.environ.setdefault("QT_SCALE_FACTOR", "1.5")
 
@@ -42,6 +43,7 @@ def main():
         os.environ["APPDATA"] = td
 
         from PySide6.QtCore import Qt, QTimer, qInstallMessageHandler, QtMsgType
+        from PySide6.QtGui import QFont, QFontDatabase
         from PySide6.QtWidgets import QApplication
 
         import config as cfg_mod
@@ -67,9 +69,24 @@ def main():
 
         app = QApplication.instance() or QApplication(sys.argv)
         app.setApplicationName("DisplayFlow")
+
+        # Qt offscreen plugin doesn't auto-discover system fonts on Windows; load them explicitly
+        fonts_dir = Path(os.environ.get("WINDIR", r"C:\Windows")) / "Fonts"
+        for fname in ("msyh.ttc", "msyhbd.ttc", "segoeui.ttf", "segoeuib.ttf", "seguisb.ttf"):
+            fpath = fonts_dir / fname
+            if fpath.exists():
+                QFontDatabase.addApplicationFont(str(fpath))
+
         apply_global_theme("light")
 
         for lang_code, suffix in (("zh_CN", "zh"), ("en", "en")):
+            f = QFont()
+            f.setPointSize(9)
+            if lang_code == "zh_CN":
+                f.setFamilies(["Microsoft YaHei UI", "Segoe UI"])
+            else:
+                f.setFamilies(["Segoe UI", "Microsoft YaHei UI"])
+            app.setFont(f)
             i18n.load_language(lang_code)
             cfg = cfg_mod.Config(config_dir=td)
             cfg.set("language", lang_code)
