@@ -181,7 +181,7 @@
     "language_auto": "System folgen",
     "language_applied": "Sprache auf {name} umgestellt",
     "donate": "Kaffee spendieren",
-    "version": "DisplayFlow v2.0.4 — Linexl",
+    "version": "DisplayFlow v2.0.5 — Linexl",
     "version_hint": "v{version} — weitere Infos im Tab „Über“"
   },
   "debug": {
@@ -220,11 +220,13 @@
     "body": "DisplayFlow {version} ist verfügbar.\nAktuell installiert: v{current}.",
     "download": "Herunterladen",
     "install_now": "Jetzt aktualisieren",
-    "open_browser": "Im Browser öffnen",
+    "manual_download": "Manuell laden",
+    "current_version_label": "Aktuell",
+    "new_version_label": "Neu",
     "downloading": "Installer wird heruntergeladen: {percent}% ({downloaded} / {total})",
     "downloading_unknown": "Installer wird heruntergeladen: {downloaded}",
     "launching": "Download abgeschlossen — Installer wird gestartet (bitte UAC bestätigen)...",
-    "download_failed": "Download fehlgeschlagen. Bitte klicke auf „Im Browser öffnen“.",
+    "download_failed": "Download fehlgeschlagen. Bitte klicke auf „Manuell laden“.",
     "uac_cancelled": "UAC-Abfrage wurde abgebrochen. Klicke auf „Jetzt aktualisieren“, um es erneut zu versuchen.",
     "later": "Später"
   },

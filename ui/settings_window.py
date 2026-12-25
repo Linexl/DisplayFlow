@@ -338,6 +338,7 @@ class _ProfilesPage(_BaseSettingsPage):
             t("profiles.colour_temp"),
             1200, 6500, 6500, suffix="K",
             icon=FIF.CONSTRACT,
+            step=50,
             parent=self.container,
         )
         self.temp_ambient_hint = CaptionLabel(t("general.ambient_override_hint"), self.temp_card)
@@ -1365,6 +1366,7 @@ class _DisplaysPage(_BaseSettingsPage):
             t("displays.colour_temp"),
             1200, 6500, 6500, suffix="K",
             icon=FIF.CONSTRACT,
+            step=50,
             parent=self.container,
         )
         self.colour_ambient_hint = CaptionLabel(t("general.ambient_override_hint"), self.colour_slider_card)
@@ -1384,6 +1386,7 @@ class _DisplaysPage(_BaseSettingsPage):
             value=ms,
             suffix=" ms",
             icon=FIF.SYNC,
+            step=50,
             parent=self.container,
         )
         self._update_transition_label(ms)

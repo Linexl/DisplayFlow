@@ -269,10 +269,14 @@ class SliderRowCard(CardWidget):
 
     valueChanged = Signal(int)
 
-    def __init__(self, title, minimum=0, maximum=100, value=50, suffix="", icon=None, parent=None):
+    def __init__(self, title, minimum=0, maximum=100, value=50, suffix="", icon=None, step=1, parent=None):
         super().__init__(parent)
         self.setBorderRadius(8)
         self._suffix = suffix
+        self._min = int(minimum)
+        self._max = int(maximum)
+        self._step = max(1, int(step))
+        self._max_tick = max(1, (self._max - self._min) // self._step)
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(20, 14, 20, 14)
@@ -289,26 +293,46 @@ class SliderRowCard(CardWidget):
         header.addWidget(self.title_label)
         header.addStretch(1)
 
-        self.value_label = StrongBodyLabel(f"{int(value)}{self._suffix}", self)
+        snapped = self._from_slider(self._to_slider(value))
+        self.value_label = StrongBodyLabel(f"{snapped}{self._suffix}", self)
         header.addWidget(self.value_label)
         layout.addLayout(header)
 
         self.slider = Slider(Qt.Horizontal, self)
-        self.slider.setRange(int(minimum), int(maximum))
-        self.slider.setValue(int(value))
+        if self._step > 1:
+            self.slider.setRange(0, self._max_tick)
+            self.slider.setSingleStep(1)
+            self.slider.setPageStep(2)
+            self.slider.setValue(self._to_slider(value))
+        else:
+            self.slider.setRange(self._min, self._max)
+            self.slider.setValue(int(value))
         self.slider.valueChanged.connect(self._on_value_changed)
         layout.addWidget(self.slider)
 
-    def _on_value_changed(self, value):
-        self.value_label.setText(f"{int(value)}{self._suffix}")
-        self.valueChanged.emit(int(value))
+    def _to_slider(self, value):
+        if self._step > 1:
+            return max(0, min(self._max_tick, round((int(value) - self._min) / self._step)))
+        return max(self._min, min(self._max, int(value)))
+
+    def _from_slider(self, slider_val):
+        if self._step > 1:
+            return max(self._min, min(self._max, self._min + int(slider_val) * self._step))
+        return int(slider_val)
+
+    def _on_value_changed(self, slider_val):
+        real_val = self._from_slider(slider_val)
+        self.value_label.setText(f"{real_val}{self._suffix}")
+        self.valueChanged.emit(real_val)
 
     def value(self):
-        return int(self.slider.value())
+        return self._from_slider(self.slider.value())
 
     def setValue(self, value):
-        set_slider_value_silently(self.slider, value)
-        self.value_label.setText(f"{int(value)}{self._suffix}")
+        tick = self._to_slider(value)
+        real_val = self._from_slider(tick)
+        set_slider_value_silently(self.slider, tick)
+        self.value_label.setText(f"{real_val}{self._suffix}")
 
     def showEvent(self, event):
         super().showEvent(event)

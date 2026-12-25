@@ -53,6 +53,18 @@ from ui.workers import HardwareDispatcher, run_async
 _SHADOW_MARGIN = 10
 _CORNER_RADIUS = 10
 _SLIDE_OFFSET_PX = 28
+_CT_MIN = 1200
+_CT_MAX = 6500
+_CT_STEP = 50
+_CT_MAX_TICK = (_CT_MAX - _CT_MIN) // _CT_STEP
+
+
+def _kelvin_to_tick(kelvin):
+    return max(0, min(_CT_MAX_TICK, round((int(kelvin) - _CT_MIN) / _CT_STEP)))
+
+
+def _tick_to_kelvin(tick):
+    return max(_CT_MIN, min(_CT_MAX, _CT_MIN + int(tick) * _CT_STEP))
 
 
 class _MonitorOutlineIcon(QWidget):
@@ -471,8 +483,10 @@ class TrayFlyout(QWidget):
         ct_box.addWidget(self._ct_ambient_hint)
 
         self._ct_slider = Slider(Qt.Horizontal, self._body)
-        self._ct_slider.setRange(1200, 6500)
-        set_slider_value_silently(self._ct_slider, int(display.get_colour_temperature()))
+        self._ct_slider.setRange(0, _CT_MAX_TICK)
+        self._ct_slider.setSingleStep(1)
+        self._ct_slider.setPageStep(2)
+        set_slider_value_silently(self._ct_slider, _kelvin_to_tick(display.get_colour_temperature()))
         self._ct_slider.valueChanged.connect(self._on_colour_slider)
         ct_box.addWidget(self._ct_slider)
         self._body_layout.addLayout(ct_box)
@@ -762,15 +776,16 @@ class TrayFlyout(QWidget):
         self._br_value.setText(f"{int(value)}%")
         self._dispatcher.schedule_brightness(value)
 
-    def _on_colour_slider(self, value):
-        self._ct_value.setText(f"{int(value)}K")
+    def _on_colour_slider(self, tick):
+        kelvin = _tick_to_kelvin(tick)
+        self._ct_value.setText(f"{kelvin}K")
         if self.config.get("ambient_mode", False):
             self.config.set("ambient_mode", False)
             self._ct_ambient_hint.setVisible(False)
             self._ambient_btn.set_active(False)
             self._refit()
             self.ambientStateChanged.emit(False)
-        self._dispatcher.schedule_colour_temp(int(value))
+        self._dispatcher.schedule_colour_temp(kelvin)
 
     def _on_profile_chip_clicked(self, name):
         profile = self.config.get_profile(name)
@@ -779,7 +794,7 @@ class TrayFlyout(QWidget):
             k = int(profile.get("colour_temp", 6500))
             set_slider_value_silently(self._br_slider, b)
             self._br_value.setText(f"{b}%")
-            set_slider_value_silently(self._ct_slider, k)
+            set_slider_value_silently(self._ct_slider, _kelvin_to_tick(k))
             self._ct_value.setText(f"{k}K")
         for n, btn in self._profile_buttons.items():
             btn.set_active(n == name)
@@ -872,7 +887,7 @@ class TrayFlyout(QWidget):
         self.sync_toggles()
 
         kelvin = int(display.get_colour_temperature())
-        set_slider_value_silently(self._ct_slider, kelvin)
+        set_slider_value_silently(self._ct_slider, _kelvin_to_tick(kelvin))
         self._ct_value.setText(f"{kelvin}K")
 
         self._rebuild_profile_chips()

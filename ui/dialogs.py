@@ -178,12 +178,67 @@ class UpdateDialog(MessageBoxBase):
         self._on_quit_for_update = on_quit_for_update
         self._downloading = False
         self._cancel_event = threading.Event()
-        self.widget.setMinimumWidth(420)
+        self.widget.setMinimumWidth(440)
 
-        self.viewLayout.addWidget(SubtitleLabel(t("update.title"), self))
-        body = BodyLabel(t("update.body", version=version, current=CURRENT_VERSION), self)
-        body.setWordWrap(True)
-        self.viewLayout.addWidget(body)
+        # Header with DisplayFlow icon + title
+        header = QHBoxLayout()
+        header.setSpacing(12)
+        from tray import render_app_pixmap
+        logo_pm = render_app_pixmap(80)
+        logo_pm.setDevicePixelRatio(2.0)
+        logo_lbl = QLabel(self)
+        logo_lbl.setFixedSize(40, 40)
+        logo_lbl.setPixmap(logo_pm)
+        header.addWidget(logo_lbl)
+
+        title_col = QVBoxLayout()
+        title_col.setSpacing(2)
+        title_col.addWidget(SubtitleLabel(t("update.title"), self))
+        app_sub = CaptionLabel(t("app.name"), self)
+        app_sub.setTextColor("#666666", "#B0B0B0")
+        title_col.addWidget(app_sub)
+        header.addLayout(title_col, 1)
+        self.viewLayout.addLayout(header)
+
+        # Version comparison card with clear visual hierarchy
+        ver_card = CardWidget(self)
+        ver_card.setBorderRadius(8)
+        ver_row = QHBoxLayout(ver_card)
+        ver_row.setContentsMargins(22, 16, 22, 16)
+        ver_row.setSpacing(16)
+
+        cur_col = QVBoxLayout()
+        cur_col.setSpacing(4)
+        cur_cap = CaptionLabel(t("update.current_version_label"), ver_card)
+        cur_cap.setAlignment(Qt.AlignCenter)
+        cur_cap.setTextColor("#666666", "#B0B0B0")
+        cur_val = BodyLabel(f"v{CURRENT_VERSION}", ver_card)
+        cur_val.setAlignment(Qt.AlignCenter)
+        cur_val.setTextColor("#666666", "#B0B0B0")
+        cur_col.addWidget(cur_cap)
+        cur_col.addWidget(cur_val)
+        ver_row.addLayout(cur_col, 1)
+
+        arrow_lbl = BodyLabel("→", ver_card)
+        arrow_lbl.setAlignment(Qt.AlignCenter)
+        arrow_lbl.setTextColor("#888888", "#888888")
+        ver_row.addWidget(arrow_lbl, 0, Qt.AlignVCenter)
+
+        ver_str = str(version).strip()
+        ver_display = ver_str if ver_str.startswith("v") else f"v{ver_str}"
+        new_col = QVBoxLayout()
+        new_col.setSpacing(4)
+        new_cap = CaptionLabel(t("update.new_version_label"), ver_card)
+        new_cap.setAlignment(Qt.AlignCenter)
+        new_cap.setTextColor("#0078D4", "#4CC2FF")
+        new_val = SubtitleLabel(ver_display, ver_card)
+        new_val.setAlignment(Qt.AlignCenter)
+        new_val.setTextColor("#0078D4", "#4CC2FF")
+        new_col.addWidget(new_cap)
+        new_col.addWidget(new_val)
+        ver_row.addLayout(new_col, 1)
+
+        self.viewLayout.addWidget(ver_card)
 
         self._progress_bar = ProgressBar(self)
         self._progress_bar.setRange(0, 100)
@@ -197,10 +252,12 @@ class UpdateDialog(MessageBoxBase):
         self._status_label.setVisible(False)
         self.viewLayout.addWidget(self._status_label)
 
-        self._browser_btn = PushButton(t("update.open_browser"), self)
-        self._browser_btn.clicked.connect(self._open_url)
-        self._browser_btn.setVisible(bool(self.installer_url))
-        self.viewLayout.addWidget(self._browser_btn, 0, Qt.AlignLeft)
+        # Action buttons: [立即更新] [手动下载] [稍后再说]
+        self._manual_btn = PushButton(t("update.manual_download"), self.buttonGroup)
+        self._manual_btn.setAttribute(Qt.WA_LayoutUsesWidgetRect)
+        self._manual_btn.clicked.connect(self._open_url)
+        self.buttonLayout.insertWidget(1, self._manual_btn, 1, Qt.AlignVCenter)
+        self._manual_btn.setVisible(bool(self.installer_url))
 
         if self.installer_url:
             self.yesButton.setText(t("update.install_now"))
