@@ -181,7 +181,7 @@
     "language_auto": "Suivre le système",
     "language_applied": "Langue définie sur {name}",
     "donate": "M'offrir un café",
-    "version": "DisplayFlow v2.0.2 — Linexl",
+    "version": "DisplayFlow v2.0.3 — Linexl",
     "version_hint": "v{version} — voir l'onglet À propos"
   },
   "debug": {
@@ -219,6 +219,13 @@
     "title": "Mise à jour disponible",
     "body": "DisplayFlow {version} est disponible.\nVersion actuelle : v{current}.",
     "download": "Télécharger",
+    "install_now": "Mettre à jour",
+    "open_browser": "Ouvrir dans le navigateur",
+    "downloading": "Téléchargement de l'installateur : {percent}% ({downloaded} / {total})",
+    "downloading_unknown": "Téléchargement de l'installateur : {downloaded}",
+    "launching": "Téléchargement terminé — lancement de l'installateur (veuillez valider l'UAC)...",
+    "download_failed": "Échec du téléchargement. Cliquez sur « Ouvrir dans le navigateur ».",
+    "uac_cancelled": "Autorisation UAC annulée. Cliquez sur « Mettre à jour » pour réessayer.",
     "later": "Plus tard"
   },
   "first_run": {

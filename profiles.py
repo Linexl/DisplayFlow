@@ -15,6 +15,7 @@ class ProfileManager:
         self.on_lock_change = None     # callback(locked: bool) — set after construction
         self.on_dim_change = None      # callback(dimmed: bool) — set after construction
         self.on_ambient_change = None  # callback(ambient: bool) — set after construction
+        self.on_apply_failed = None    # callback() — marks pending hardware sync retry
 
     def switch(self, profile_name, force=False):
         """Switch to a named profile. Returns True on success.
@@ -79,6 +80,19 @@ class ProfileManager:
                 if self.on_switch:
                     try:
                         self.on_switch(profile_name)
+                    except Exception:
+                        pass
+            else:
+                if force:
+                    self.config.set_active_profile(profile_name)
+                    if self.on_switch:
+                        try:
+                            self.on_switch(profile_name)
+                        except Exception:
+                            pass
+                if self.on_apply_failed:
+                    try:
+                        self.on_apply_failed()
                     except Exception:
                         pass
 

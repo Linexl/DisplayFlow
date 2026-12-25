@@ -126,7 +126,7 @@ class TrayApp(QObject):
     ambient_changed_signal = Signal(bool)
     state_synced_signal = Signal()
     notify_signal = Signal(str, str)
-    update_available_signal = Signal(str, str)
+    update_available_signal = Signal(str, str, str)
 
     def __init__(self, profile_manager, config, flyout=None, on_settings=None, on_quit=None, parent=None):
         super().__init__(parent)

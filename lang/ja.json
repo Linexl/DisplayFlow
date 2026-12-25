@@ -181,7 +181,7 @@
     "language_auto": "システムに従う",
     "language_applied": "言語を {name} に切り替えました",
     "donate": "コーヒーをおごる",
-    "version": "DisplayFlow v2.0.2 — Linexl",
+    "version": "DisplayFlow v2.0.3 — Linexl",
     "version_hint": "v{version} — 詳細は「情報」タブをご覧ください"
   },
   "debug": {
@@ -219,6 +219,13 @@
     "title": "新しいバージョンがあります",
     "body": "DisplayFlow {version} が公開されています。\n現在のバージョン: v{current}",
     "download": "ダウンロード",
+    "install_now": "今すぐ更新",
+    "open_browser": "ブラウザーで開く",
+    "downloading": "インストーラーをダウンロード中: {percent}%（{downloaded} / {total}）",
+    "downloading_unknown": "インストーラーをダウンロード中: {downloaded}",
+    "launching": "ダウンロード完了 — インストーラーを起動しています（UAC を許可してください）...",
+    "download_failed": "ダウンロードに失敗しました。「ブラウザーで開く」から手動でダウンロードしてください。",
+    "uac_cancelled": "UAC の確認がキャンセルされました。「今すぐ更新」で再試行できます。",
     "later": "あとで"
   },
   "first_run": {

@@ -26,7 +26,11 @@ import i18n
 from appdetect import AppDetector
 from config import Config
 from hotkeys import HotkeyManager
-from power_monitor import DisplayStateReconciler, PowerEventMonitor
+from power_monitor import (
+    DisplayStateReconciler,
+    PowerEventMonitor,
+    is_foreground_fullscreen_window,
+)
 from profiles import ProfileManager
 from scheduler import ScheduleManager
 from tray import TrayApp, get_app_icon_path, render_app_icon
@@ -38,15 +42,29 @@ from updater import check_for_update
 
 
 def _run_watchdog(reconciler, stop_event):
-    """Watchdog thread: triggers state reconciliation if gamma ramp is reset."""
+    """Watchdog thread:
+    - Detects fullscreen exit (HWND-only, ACE-safe) and reconciles brightness/colour temp.
+    - Retries pending failed brightness writes and resets broken gamma ramps every 10s."""
+    tick = 0
+    was_fullscreen = False
     while not stop_event.is_set():
-        stop_event.wait(10)
+        stop_event.wait(2)
         if stop_event.is_set():
             break
         if display.is_debug_mode():
             continue
-        if not display.check_gamma_ramp_intact():
-            reconciler.schedule_reconcile(reason="gamma_watchdog", initial_delay_s=0.0)
+        tick += 1
+
+        is_fs = is_foreground_fullscreen_window()
+        if was_fullscreen and not is_fs:
+            reconciler.schedule_reconcile(reason="fullscreen_exit")
+        was_fullscreen = is_fs
+
+        if tick % 5 == 0:
+            if reconciler.is_pending_sync():
+                reconciler.schedule_reconcile(reason="pending_retry", initial_delay_s=0.0)
+            elif not display.check_gamma_ramp_intact():
+                reconciler.schedule_reconcile(reason="gamma_watchdog", initial_delay_s=0.0)
 
 
 def _parse_args(argv):
@@ -57,6 +75,12 @@ def _parse_args(argv):
         dest="debug",
         action="store_true",
         help="Run in debug mode (UI preview only, do not modify real monitors).",
+    )
+    parser.add_argument(
+        "--show",
+        dest="show",
+        action="store_true",
+        help="Open the main settings window on startup.",
     )
     args, qt_args = parser.parse_known_args(argv[1:])
     return args, [argv[0]] + qt_args
@@ -172,6 +196,7 @@ def main():
             tray.ambient_changed_signal.emit(en),
             tray.lock_changed_signal.emit(False) if en else None,
         )
+        new_win._on_quit_for_update = quit_app
         settings_holder["win"] = new_win
 
         if old_win is not None:
@@ -208,10 +233,12 @@ def main():
     pm.on_lock_change = lambda locked: tray.lock_changed_signal.emit(locked)
     pm.on_dim_change = lambda dimmed: tray.dim_changed_signal.emit(dimmed)
     pm.on_ambient_change = lambda amb: tray.ambient_changed_signal.emit(amb)
+    pm.on_apply_failed = reconciler.mark_pending_sync
     hk.on_dim_toggle = lambda dimmed: tray.dim_changed_signal.emit(dimmed)
     hk.on_ambient_toggle = lambda en: tray.ambient_changed_signal.emit(en)
     sm.set_ambient_pause_check(appdet.is_high_priority_active)
     appdet.on_high_priority_exit = lambda: sm.apply_ambient_now()
+    appdet.on_apply_failed = reconciler.mark_pending_sync
 
     # Sync tray/flyout changes back into SettingsWindow
     flyout.dimStateChanged.connect(lambda d: tray.dim_changed_signal.emit(d))
@@ -252,7 +279,7 @@ def main():
         else None
     )
 
-    def on_update_found(version, url):
+    def on_update_found(version, url, installer_url):
         if version and url:
             tray.notify_signal.emit(
                 i18n.t("update.tray_title"),
@@ -260,7 +287,15 @@ def main():
             )
             win = settings_holder["win"]
             if win is not None:
-                dlg = UpdateDialog(version, url, win if win.isVisible() else None)
+                if not win.isVisible():
+                    win.show_window()
+                dlg = UpdateDialog(
+                    version,
+                    url,
+                    installer_url=installer_url or None,
+                    on_quit_for_update=quit_app,
+                    parent=win,
+                )
                 dlg.exec()
 
     tray.update_available_signal.connect(on_update_found)
@@ -281,6 +316,10 @@ def main():
     config.set("profile_lock", False)
     reconciler.schedule_reconcile(reason="startup")
 
+    # Open main window on first run or installer relaunch (--show); normal autostart stays in tray
+    if args.show or not config.get("first_run_complete", False):
+        QTimer.singleShot(150, show_settings)
+
     # Safety net: reset gamma on exit (no-op in debug mode)
     atexit.register(display.reset_colour_temperature)
 
@@ -294,7 +333,9 @@ def main():
 
     # 10. Check for updates via thread-safe signal
     check_for_update(
-        lambda version, url: tray.update_available_signal.emit(version, url)
+        lambda version, url, installer_url=None: tray.update_available_signal.emit(
+            version, url, installer_url or ""
+        )
         if (version and url)
         else None
     )

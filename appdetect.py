@@ -285,6 +285,7 @@ class AppDetector:
         self._active_app_pid = None   # PID to monitor for exit
         self._active_priority = 0     # 3=custom rule, 2=game, 1=productivity, 0=none
         self.on_high_priority_exit = None  # callback() to resume ambient mode after game/custom exit
+        self.on_apply_failed = None        # callback() to schedule brightness retry on failure
 
     def is_high_priority_active(self):
         """Return True when a game or custom-rule app currently holds priority (>= 2)."""
@@ -510,7 +511,12 @@ class AppDetector:
             display.toggle_quick_dim()
 
         apply_colour = (priority >= 2) or (not bool(self.pm.config.get("ambient_mode", False)))
-        display.apply_profile(brightness, colour_temp, transition_ms, apply_colour=apply_colour)
+        ok = display.apply_profile(brightness, colour_temp, transition_ms, apply_colour=apply_colour)
+        if not ok and self.on_apply_failed:
+            try:
+                self.on_apply_failed()
+            except Exception:
+                pass
 
         target_rate = refresh_rate if refresh_rate > 0 else display.get_max_refresh_rate()
         if target_rate and target_rate > 0:

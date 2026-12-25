@@ -60,6 +60,62 @@ def _guids_equal(a, b):
     )
 
 
+class _MONITORINFO(ctypes.Structure):
+    _fields_ = [
+        ("cbSize", wt.DWORD),
+        ("rcMonitor", wt.RECT),
+        ("rcWork", wt.RECT),
+        ("dwFlags", wt.DWORD),
+    ]
+
+
+_IGNORED_SHELL_CLASSES = {"Progman", "WorkerW", "Shell_TrayWnd", "Shell_SecondaryTrayWnd"}
+
+
+def is_foreground_fullscreen_window():
+    """Return True if the foreground window covers the entire monitor without a caption bar.
+    Uses pure HWND calls (no OpenProcess), safe with anti-cheat protected games."""
+    if sys.platform != "win32":
+        return False
+    try:
+        user32 = ctypes.WinDLL("user32", use_last_error=True)
+        hwnd = user32.GetForegroundWindow()
+        if not hwnd:
+            return False
+
+        cls_buf = ctypes.create_unicode_buffer(64)
+        user32.GetClassNameW(hwnd, cls_buf, 64)
+        if cls_buf.value in _IGNORED_SHELL_CLASSES:
+            return False
+
+        rect = wt.RECT()
+        if not user32.GetWindowRect(hwnd, ctypes.byref(rect)):
+            return False
+
+        monitor = user32.MonitorFromWindow(hwnd, 2)  # MONITOR_DEFAULTTONEAREST
+        mi = _MONITORINFO()
+        mi.cbSize = ctypes.sizeof(_MONITORINFO)
+        if not user32.GetMonitorInfoW(monitor, ctypes.byref(mi)):
+            return False
+
+        screen = mi.rcMonitor
+        covers = (
+            rect.left <= screen.left
+            and rect.top <= screen.top
+            and rect.right >= screen.right
+            and rect.bottom >= screen.bottom
+        )
+        if not covers:
+            return False
+
+        gwl_style = -16
+        ws_caption = 0x00C00000
+        style = user32.GetWindowLongW(hwnd, gwl_style)
+        return not (style & ws_caption)
+    except Exception:
+        return False
+
+
 class PowerEventMonitor(QWidget):
     """Hidden Win32 message receiver emitting wakeDetected on display-on or sleep resume."""
 
@@ -148,8 +204,22 @@ class DisplayStateReconciler:
             tuple(retry_delays) if retry_delays is not None else self.DEFAULT_RETRY_DELAYS
         )
         self._stop_event = threading.Event()
+        self._pending_sync = threading.Event()
+        self._running_worker = threading.Event()
         self._lock = threading.Lock()
         self._active_cancel = None
+
+    def mark_pending_sync(self):
+        """Flag that a hardware brightness/profile write failed and should be retried."""
+        self._pending_sync.set()
+
+    def is_pending_sync(self):
+        """Return True if a previous hardware write failed and awaits retry."""
+        return self._pending_sync.is_set()
+
+    def is_reconciling(self):
+        """Return True while a reconciliation worker is currently executing."""
+        return self._running_worker.is_set()
 
     def compute_expected_state(self, now=None):
         """Calculate what profile, brightness, colour temp, and refresh rate should apply now."""
@@ -202,14 +272,19 @@ class DisplayStateReconciler:
         }
 
     def schedule_reconcile(self, reason="wake", initial_delay_s=None):
-        """Cancel any in-flight reconciliation and launch a fresh one on a daemon thread."""
+        """Cancel any in-flight reconciliation and launch a fresh one on a daemon thread.
+        Periodic watchdog triggers skip if a reconciliation worker is already running."""
         if self._stop_event.is_set():
+            return
+        if reason in ("gamma_watchdog", "pending_retry") and self.is_reconciling():
             return
         if initial_delay_s is None:
             if display.is_debug_mode():
                 initial_delay_s = 0.0
             elif reason in ("display_on", "sleep_resume"):
                 initial_delay_s = 2.0
+            elif reason == "fullscreen_exit":
+                initial_delay_s = 1.0
             elif reason == "startup":
                 initial_delay_s = 0.5
             else:
@@ -241,70 +316,87 @@ class DisplayStateReconciler:
         return not (self._stop_event.is_set() or cancel_event.is_set())
 
     def _reconcile_worker(self, reason, initial_delay_s, cancel_event):
-        if not self._wait_interruptible(initial_delay_s, cancel_event):
-            return
-
-        delays = (0.0,) if display.is_debug_mode() else self._retry_delays
-        last_idx = len(delays) - 1
-
-        for idx, delay in enumerate(delays):
-            if delay > 0 and not self._wait_interruptible(delay, cancel_event):
-                return
-            if self._stop_event.is_set() or cancel_event.is_set():
+        self._running_worker.set()
+        try:
+            if not self._wait_interruptible(initial_delay_s, cancel_event):
                 return
 
-            expected = self.compute_expected_state()
+            delays = (0.0,) if display.is_debug_mode() else self._retry_delays
+            last_idx = len(delays) - 1
+            brightness_ok = False
 
-            # 1. Reconcile colour temperature (gamma ramp) if drifted or reset
-            if (
-                abs(display.get_colour_temperature() - expected["colour_temp"]) > 50
-                or not display.check_gamma_ramp_intact()
-            ):
-                display.set_colour_temperature(expected["colour_temp"])
+            for idx, delay in enumerate(delays):
+                if delay > 0 and not self._wait_interruptible(delay, cancel_event):
+                    return
+                if self._stop_event.is_set() or cancel_event.is_set():
+                    return
 
-            # 2. Reconcile refresh rate if mismatched
-            target_rate = expected["refresh_rate"]
-            if target_rate and target_rate > 0 and display.get_refresh_rate() != target_rate:
-                display.set_refresh_rate(target_rate)
+                expected = self.compute_expected_state()
 
-            # 3. Refresh monitors to drop stale pre-sleep handles & check DDC/CI readiness
-            mon = display.refresh_monitors()
-            ddc_ready = mon is not None and mon.get("brightness") is not None
+                # 1. Reconcile colour temperature (gamma ramp) if drifted or reset
+                if (
+                    abs(display.get_colour_temperature() - expected["colour_temp"]) > 50
+                    or not display.check_gamma_ramp_intact()
+                ):
+                    display.set_colour_temperature(expected["colour_temp"])
 
-            if ddc_ready:
-                actual_b = int(mon["brightness"])
-                if abs(actual_b - expected["brightness"]) > 1:
-                    write_ok = display.set_brightness(expected["brightness"])
-                    if not write_ok and idx < last_idx:
-                        continue
-            elif idx < last_idx:
-                # Monitor DDC/CI handshake not ready yet; retry after next backoff delay
-                continue
+                # 2. Reconcile refresh rate if mismatched
+                target_rate = expected["refresh_rate"]
+                if target_rate and target_rate > 0 and display.get_refresh_rate() != target_rate:
+                    display.set_refresh_rate(target_rate)
 
-            if self._stop_event.is_set() or cancel_event.is_set():
-                return
+                # 3. Refresh monitors to drop stale pre-sleep handles & check DDC/CI readiness
+                mon = display.refresh_monitors()
+                ddc_ready = mon is not None and mon.get("brightness") is not None
 
-            # 4. Sync active profile / dim state and notify UI cleanly
-            if self.pm.get_active() != expected["profile"]:
-                if display.is_dimmed() and not expected["keep_dim"]:
-                    display.toggle_quick_dim()
-                    if self.pm.on_dim_change:
+                if ddc_ready:
+                    actual_b = int(mon["brightness"])
+                    if abs(actual_b - expected["brightness"]) > 1:
+                        write_ok = display.set_brightness(expected["brightness"])
+                        if not write_ok:
+                            if idx < last_idx:
+                                continue
+                        else:
+                            brightness_ok = True
+                    else:
+                        brightness_ok = True
+                elif idx < last_idx:
+                    # Monitor DDC/CI handshake not ready yet; retry after next backoff delay
+                    continue
+
+                if self._stop_event.is_set() or cancel_event.is_set():
+                    return
+
+                if brightness_ok:
+                    self._pending_sync.clear()
+                else:
+                    self._pending_sync.set()
+
+                # 4. Sync active profile / dim state and notify UI cleanly
+                if self.pm.get_active() != expected["profile"]:
+                    if display.is_dimmed() and not expected["keep_dim"]:
+                        display.toggle_quick_dim()
+                        if self.pm.on_dim_change:
+                            try:
+                                self.pm.on_dim_change(False)
+                            except Exception:
+                                pass
+                    self.config.set_active_profile(expected["profile"])
+                    if self.pm.on_switch:
                         try:
-                            self.pm.on_dim_change(False)
+                            self.pm.on_switch(expected["profile"])
                         except Exception:
                             pass
-                self.config.set_active_profile(expected["profile"])
-                if self.pm.on_switch:
+                elif self.on_state_synced:
                     try:
-                        self.pm.on_switch(expected["profile"])
+                        self.on_state_synced()
                     except Exception:
                         pass
-            elif self.on_state_synced:
-                try:
-                    self.on_state_synced()
-                except Exception:
-                    pass
-            return
+                return
+        finally:
+            with self._lock:
+                if self._active_cancel is cancel_event:
+                    self._running_worker.clear()
 
     def stop(self):
         """Abort any active reconciliation and prevent new runs."""

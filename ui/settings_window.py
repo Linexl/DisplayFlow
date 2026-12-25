@@ -1543,7 +1543,7 @@ class _DisplaysPage(_BaseSettingsPage):
 
 
 class _AboutPage(_BaseSettingsPage):
-    updateResult = Signal(object, object)
+    updateResult = Signal(object, object, object)
 
     def __init__(self, win):
         super().__init__("aboutPage", t("settings.tabs.about"), parent=win)
@@ -1599,11 +1599,21 @@ class _AboutPage(_BaseSettingsPage):
 
     def _check_update(self):
         self.win.show_info(t("about.checking_update"))
-        check_for_update(lambda version, url: self.updateResult.emit(version, url))
+        check_for_update(
+            lambda version, url, installer_url=None: self.updateResult.emit(
+                version, url, installer_url
+            )
+        )
 
-    def _handle_update_result(self, version, url):
+    def _handle_update_result(self, version, url, installer_url=None):
         if version and url:
-            dlg = UpdateDialog(version, url, self.win)
+            dlg = UpdateDialog(
+                version,
+                url,
+                installer_url=installer_url,
+                on_quit_for_update=self.win._on_quit_for_update,
+                parent=self.win,
+            )
             dlg.exec()
         else:
             self.win.show_info(t("about.up_to_date"))
@@ -1628,6 +1638,7 @@ class SettingsWindow(FluentWindow):
         self._on_profiles_changed = None
         self._on_language_changed = None
         self._on_ambient_toggled = None
+        self._on_quit_for_update = None
 
         self._init_window()
         self._build_pages()

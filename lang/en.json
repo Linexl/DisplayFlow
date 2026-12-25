@@ -181,7 +181,7 @@
     "language_auto": "Follow System",
     "language_applied": "Language set to {name}",
     "donate": "Buy Me a Coffee",
-    "version": "DisplayFlow v2.0.2 — Linexl",
+    "version": "DisplayFlow v2.0.3 — Linexl",
     "version_hint": "v{version} — see About tab for more"
   },
   "debug": {
@@ -219,6 +219,13 @@
     "title": "Update Available",
     "body": "DisplayFlow {version} is available.\nYou are running v{current}.",
     "download": "Download",
+    "install_now": "Update Now",
+    "open_browser": "Open in Browser",
+    "downloading": "Downloading installer: {percent}% ({downloaded} / {total})",
+    "downloading_unknown": "Downloading installer: {downloaded}",
+    "launching": "Download complete — launching installer (please approve UAC)...",
+    "download_failed": "Download failed. Please click \"Open in Browser\" to download manually.",
+    "uac_cancelled": "UAC prompt was cancelled. Click \"Update Now\" to try again.",
     "later": "Later"
   },
   "first_run": {
