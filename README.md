@@ -48,10 +48,7 @@
 
 ### 下载安装
 
-前往 **[GitHub Releases（最新版本）](https://github.com/Linexl/DisplayFlow/releases/latest)** 下载：
-
-- `DisplayFlow_vX.Y.Z_Setup.exe` — Windows 安装程序（推荐，支持覆盖更新）
-- `DisplayFlow_vX.Y.Z_Portable.zip` — 绿色便携版，解压即用，无需安装
+前往 **[GitHub Releases（最新版本）](https://github.com/Linexl/DisplayFlow/releases/latest)** 下载。
 
 ### 快速开始
 
@@ -119,10 +116,7 @@ A **Windows 10/11** system tray display manager with a native **Fluent Design (T
 
 ### Download
 
-Visit **[GitHub Releases (Latest)](https://github.com/Linexl/DisplayFlow/releases/latest)** to download:
-
-- `DisplayFlow_vX.Y.Z_Setup.exe` — Windows installer (recommended, supports overwrite updates)
-- `DisplayFlow_vX.Y.Z_Portable.zip` — Portable version, no install needed
+Visit **[GitHub Releases (Latest)](https://github.com/Linexl/DisplayFlow/releases/latest)** to download.
 
 ### Quick Start
 
