@@ -127,13 +127,30 @@ jobs:
           }
 
           $innoDir = Split-Path -Parent $iscc
-          $zhIsl = Join-Path $innoDir "Languages\ChineseSimplified.isl"
-          if (-not (Test-Path $zhIsl)) {
-            try {
-              Invoke-WebRequest -Uri "https://raw.githubusercontent.com/jrsoftware/issrc/main/Files/Languages/Unofficial/ChineseSimplified.isl" -OutFile $zhIsl -TimeoutSec 20
-              Write-Host "Downloaded ChineseSimplified.isl"
-            } catch {
-              Write-Host "Skipping ChineseSimplified.isl download: $_"
+          $systemZhIsl = Join-Path $innoDir "Languages\ChineseSimplified.isl"
+          if (-not (Test-Path $systemZhIsl)) {
+            New-Item -ItemType Directory -Force -Path "installer_langs" | Out-Null
+            $localZhIsl = Join-Path $PWD "installer_langs\ChineseSimplified.isl"
+            $urls = @(
+              "https://raw.githubusercontent.com/jrsoftware/issrc/main/Files/Languages/ChineseSimplified.isl",
+              "https://raw.githubusercontent.com/jrsoftware/issrc/main/Files/Languages/Unofficial/ChineseSimplified.isl"
+            )
+            $downloaded = $false
+            foreach ($u in $urls) {
+              try {
+                Invoke-WebRequest -Uri $u -OutFile $localZhIsl -TimeoutSec 20 -ErrorAction Stop
+                if ((Test-Path $localZhIsl) -and ((Get-Item $localZhIsl).Length -gt 0)) {
+                  Write-Host "Downloaded ChineseSimplified.isl from $u"
+                  $downloaded = $true
+                  break
+                }
+              } catch {
+                Write-Host "Failed to download from $u : $_"
+              }
+            }
+            if (-not $downloaded) {
+              Write-Error "Could not obtain ChineseSimplified.isl for Inno Setup."
+              exit 1
             }
           }
 

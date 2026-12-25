@@ -31,3 +31,6 @@ test_display.py
 
 # Installer output
 installer_output/
+installer_langs/
+release_assets/
+release_notes.md
