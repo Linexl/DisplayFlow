@@ -221,20 +221,27 @@ class DisplayStateReconciler:
         """Return True while a reconciliation worker is currently executing."""
         return self._running_worker.is_set()
 
-    def compute_expected_state(self, now=None):
-        """Calculate what profile, brightness, colour temp, and refresh rate should apply now."""
+    def compute_expected_state(self, now=None, fallback_profile=None):
+        """Calculate what profile, brightness, colour temp, and refresh rate should apply now.
+        If `fallback_profile` is supplied (e.g., exiting a game rule), it is used when no
+        schedule rule applies or when locked, instead of staying stuck on the game profile."""
         prio, app_prof = self.appdet.get_expected_profile() if self.appdet else (0, None)
         locked = bool(self.config.get("profile_lock", False))
         pause_ambient = False
+        valid_fallback = (
+            fallback_profile
+            if (fallback_profile and self.config.get_profile(fallback_profile) is not None)
+            else None
+        )
 
         if prio > 0 and app_prof and self.config.get_profile(app_prof) is not None:
             desired_profile = app_prof
             pause_ambient = prio >= 2
         elif locked:
-            desired_profile = self.config.get_active_profile()
+            desired_profile = valid_fallback or self.config.get_active_profile()
         else:
             sched_prof = self.sm.get_scheduled_profile_now(now=now) if self.sm else None
-            desired_profile = sched_prof or self.config.get_active_profile()
+            desired_profile = sched_prof or valid_fallback or self.config.get_active_profile()
 
         profile = self.config.get_profile(desired_profile)
         if profile is None:
@@ -271,7 +278,7 @@ class DisplayStateReconciler:
             "keep_dim": keep_dim,
         }
 
-    def schedule_reconcile(self, reason="wake", initial_delay_s=None):
+    def schedule_reconcile(self, reason="wake", initial_delay_s=None, fallback_profile=None):
         """Cancel any in-flight reconciliation and launch a fresh one on a daemon thread.
         Periodic watchdog triggers skip if a reconciliation worker is already running."""
         if self._stop_event.is_set():
@@ -285,7 +292,7 @@ class DisplayStateReconciler:
                 initial_delay_s = 2.0
             elif reason == "fullscreen_exit":
                 initial_delay_s = 1.0
-            elif reason == "startup":
+            elif reason in ("startup", "app_exit"):
                 initial_delay_s = 0.5
             else:
                 initial_delay_s = 0.0
@@ -298,7 +305,7 @@ class DisplayStateReconciler:
 
         threading.Thread(
             target=self._reconcile_worker,
-            args=(reason, float(initial_delay_s), cancel_event),
+            args=(reason, float(initial_delay_s), cancel_event, fallback_profile),
             daemon=True,
         ).start()
 
@@ -315,7 +322,7 @@ class DisplayStateReconciler:
             remaining -= step
         return not (self._stop_event.is_set() or cancel_event.is_set())
 
-    def _reconcile_worker(self, reason, initial_delay_s, cancel_event):
+    def _reconcile_worker(self, reason, initial_delay_s, cancel_event, fallback_profile=None):
         self._running_worker.set()
         try:
             if not self._wait_interruptible(initial_delay_s, cancel_event):
@@ -331,7 +338,7 @@ class DisplayStateReconciler:
                 if self._stop_event.is_set() or cancel_event.is_set():
                     return
 
-                expected = self.compute_expected_state()
+                expected = self.compute_expected_state(fallback_profile=fallback_profile)
 
                 # 1. Reconcile colour temperature (gamma ramp) if drifted or reset
                 if (

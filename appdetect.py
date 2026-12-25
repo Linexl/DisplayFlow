@@ -251,6 +251,25 @@ def process_uses_game_rendering(pid):
 # Foreground App Detection
 # ============================================================
 
+_kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+_PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
+
+
+def _query_process_image_path(pid):
+    """Low-privilege read-only exe path query (no memory access, ACE-friendly)."""
+    handle = _kernel32.OpenProcess(_PROCESS_QUERY_LIMITED_INFORMATION, False, int(pid))
+    if not handle:
+        return None
+    try:
+        buf_len = ctypes.wintypes.DWORD(1024)
+        buf = ctypes.create_unicode_buffer(buf_len.value)
+        if _kernel32.QueryFullProcessImageNameW(handle, 0, buf, ctypes.byref(buf_len)):
+            return buf.value
+        return None
+    finally:
+        _kernel32.CloseHandle(handle)
+
+
 def get_foreground_exe():
     """Get the executable path of the current foreground window process."""
     hwnd = _user32.GetForegroundWindow()
@@ -263,7 +282,9 @@ def get_foreground_exe():
     try:
         proc = psutil.Process(pid.value)
         return proc.exe()
-    except (psutil.AccessDenied, psutil.NoSuchProcess):
+    except psutil.AccessDenied:
+        return _query_process_image_path(pid.value)
+    except psutil.NoSuchProcess:
         return None
 
 
@@ -434,7 +455,7 @@ class AppDetector:
                 self._active_priority = 0
                 continue
 
-            # If the tracked app exited, check foreground or revert to pre-app profile
+            # If the tracked app exited, check foreground or reconcile to current rules
             if self._active_app_pid is not None and not psutil.pid_exists(self._active_app_pid):
                 was_high_prio = self._active_priority >= 2
                 self._active_app_exe = None
@@ -449,15 +470,21 @@ class AppDetector:
                     self._active_priority = prio_now
                     if self.pm.get_active() != profile_now:
                         self._app_switch(profile_now, priority=prio_now)
-                elif self._pre_app_profile is not None:
+                    if was_high_prio and self._active_priority < 2 and self.on_high_priority_exit:
+                        try:
+                            self.on_high_priority_exit(None)
+                        except Exception:
+                            pass
+                else:
                     revert_to = self._pre_app_profile
                     self._pre_app_profile = None
-                    self._app_switch(revert_to, priority=0)
-                if was_high_prio and self._active_priority < 2 and self.on_high_priority_exit:
-                    try:
-                        self.on_high_priority_exit()
-                    except Exception:
-                        pass
+                    if was_high_prio and self.on_high_priority_exit:
+                        try:
+                            self.on_high_priority_exit(revert_to)
+                        except Exception:
+                            pass
+                    elif revert_to is not None:
+                        self._app_switch(revert_to, priority=0)
                 continue
 
             exe_path = get_foreground_exe()

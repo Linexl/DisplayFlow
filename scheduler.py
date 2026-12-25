@@ -51,6 +51,12 @@ class ScheduleManager:
         self._sun_switched_today = {"sunrise": False, "sunset": False}
         self._load_rules()
 
+    def _on_scheduled_switch(self, profile):
+        """Execute a fixed-time schedule switch unless paused by an active game/custom rule."""
+        if self._is_ambient_paused and self._is_ambient_paused():
+            return
+        self.pm.switch(profile)
+
     def _load_rules(self):
         """Register fixed schedule rules from config."""
         if not self.config.get("schedule_enabled", False):
@@ -61,7 +67,7 @@ class ScheduleManager:
             profile = rule.get("profile", "")
             if time_str and profile:
                 try:
-                    schedule.every().day.at(time_str).do(self.pm.switch, profile)
+                    schedule.every().day.at(time_str).do(self._on_scheduled_switch, profile)
                 except Exception:
                     pass
 
@@ -93,6 +99,8 @@ class ScheduleManager:
 
     def _check_sun_schedule(self):
         """Check if we should switch based on sunrise/sunset."""
+        if self._is_ambient_paused and self._is_ambient_paused():
+            return
         sun_config = self.config.get("sun_schedule", {})
         if not sun_config.get("enabled", False):
             return

@@ -237,7 +237,11 @@ def main():
     hk.on_dim_toggle = lambda dimmed: tray.dim_changed_signal.emit(dimmed)
     hk.on_ambient_toggle = lambda en: tray.ambient_changed_signal.emit(en)
     sm.set_ambient_pause_check(appdet.is_high_priority_active)
-    appdet.on_high_priority_exit = lambda: sm.apply_ambient_now()
+    appdet.on_high_priority_exit = (
+        lambda fallback=None: reconciler.schedule_reconcile(
+            reason="app_exit", fallback_profile=fallback
+        )
+    )
     appdet.on_apply_failed = reconciler.mark_pending_sync
 
     # Sync tray/flyout changes back into SettingsWindow
