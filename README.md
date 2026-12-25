@@ -1,34 +1,40 @@
+<div align="center">
+
 # DisplayFlow
 
-<p align="center">
+<p>
   <img src="https://img.shields.io/badge/Python-3.10%2B-blue" alt="Python">
   <img src="https://img.shields.io/badge/Platform-Windows%2010%2F11-blue" alt="Platform">
   <img src="https://img.shields.io/badge/UI-PySide6%20Fluent-0078D4" alt="PySide6 Fluent">
+  <img src="https://img.shields.io/badge/Version-2.0.0-informational" alt="Version">
   <img src="https://img.shields.io/badge/License-MIT-green" alt="License">
 </p>
 
-一款 Windows 10/11 系统托盘显示器管理工具（Fluent Design / Twinkle Tray 风格），用于统一管理显示器亮度、色温、刷新率、定时计划与按前台应用自动切换场景。
+<p>
+  <a href="#简体中文">简体中文</a> &nbsp;|&nbsp; <a href="#english">English</a>
+</p>
 
-A Windows 10/11 system tray display manager with a native Fluent Design UI (Twinkle Tray style) for managing brightness, colour temperature, refresh rate, solar/fixed schedules, and app-aware profile switching.
-
----
-
-## 主要特性 / Features
-
-- **Windows 11 Fluent 界面**：基于 `PySide6` + `PySide6-Fluent-Widgets`，支持浅色 / 深色 / 跟随系统主题、Windows 原生蓝 (`#0078D4`)、云母模糊（Mica）及无闪烁关闭。
-- **快捷托盘弹窗**：左键点击托盘从右下角平滑浮现，提供统一的亮度/色温滑块（对全部已检测显示器生效）、自动换行圆角胶囊场景切换、底部显示器名称展示及 **环境光 / 一键调暗 / 锁定 / 设置** 按钮，Tooltip 实时同步全局快捷键状态。
-- **精简自定义通知**：切换场景时在右下角弹出非抢焦点的 Fluent 迷你通知，2 秒自动淡出关闭。
-- **场景配置（自动保存）**：内置 **办公 / 编程 / 游戏 / 影院** 四个场景，支持自由增删；刷新率默认设置为 **最高（具体 Hz）**，也可手动指定其他刷新率。
-- **应用感知（防闪烁优先级）**：支持 **游戏自动切换**、**办公应用自动切换** 与 **自定义应用规则**；严格优先级 `自定义规则 > 游戏 > 办公应用`，游戏运行期间切窗不会闪烁亮度。
-- **环境光模式**：根据「定时调整」中的经纬度坐标（默认北京 `39.90, 116.40`）随太阳高度平滑过渡色温（3500K–6500K）。开启时与定时/办公场景职责分离（保留亮度/刷新率切换）；游戏/自定义规则期间自动暂停并退出后恢复；手动调节色温时提示并自动关闭环境光。
-- **定时调整**：支持日出/日落自动切换与固定时间规则，支持一键 IP 定位。
-- **全局快捷键**：支持总开关与自由绑定/解绑（点击按键框录入，`Delete` 清除），功能快捷键保留一键调暗与锁定/解锁。
-- **调试模式（仅命令行）**：通过 `--debug` / `--dry-run` 启动，仅预览 UI 交互而不修改真实显示器值。
-- **多语言**：启动自动识别系统语言（支持简体中文 / English）。
+</div>
 
 ---
 
-## 快速开始 / Quick Start
+## 简体中文
+
+一款 **Windows 10/11** 系统托盘显示器管理工具（**Fluent Design / Twinkle Tray** 风格），用于统一管理显示器亮度、色温、刷新率、定时计划与按前台应用自动切换场景。
+
+### 主要特性
+
+- **原生 Win11 风格**：支持浅色 / 深色 / 跟随系统主题和云母模糊效果，贴近 Windows 11 视觉体验。
+- **快捷托盘弹窗**：左键点击托盘即可调节亮度、色温、切换场景，并快捷开关环境光、一键调暗与配置锁定。
+- **多场景配置**：内置办公、编程、游戏、影院四种场景，支持自由增删、修改自动保存；刷新率默认使用显示器最高值。
+- **应用感知**：启动游戏或指定办公应用时自动切换对应场景，退出后自动恢复，切窗不会频繁闪烁。
+- **环境光模式**：根据所在位置随一天中太阳变化平滑调节色温，玩游戏时自动暂停、退出后恢复。
+- **定时调整**：支持按日出/日落或固定时间自动切换场景，支持一键自动定位。
+- **全局快捷键**：可随时开关、自定义或清除场景切换、一键调暗与锁定快捷键。
+- **轻量通知**：切换场景时在右下角弹出简洁提示，2 秒自动消失，不打扰当前操作。
+- **多语言与调试模式**：启动自动跟随系统语言（支持简体中文 / English）；支持通过 `--debug` 启动预览界面而不改动显示器。
+
+### 快速开始
 
 ```powershell
 pip install -r requirements.txt
@@ -41,27 +47,75 @@ pythonw main.py
 python main.py --debug
 ```
 
-### 打包 / Build
+### 打包构建
 
 ```powershell
 pyinstaller --noconfirm --windowed --name "DisplayFlow" --icon "assets/icon.ico" --add-data "assets;assets" --add-data "lang;lang" --collect-all qfluentwidgets main.py
 ```
 
-安装脚本见 [installer.iss](installer.iss)（Inno Setup 6+）。
+安装程序脚本见 [installer.iss](installer.iss)（Inno Setup 6+）。
 
----
-
-## 注意事项 / Requirements
+### 环境要求与注意事项
 
 - **Windows 10 / 11**，Python 3.10+
 - 外接显示器需在 OSD 菜单中开启 **DDC/CI**
 - 如安装了 **f.lux**，请先关闭以免 Gamma 曲线冲突
 
----
-
-## 开源协议与声明 / License & Attribution
+### 开源协议与声明
 
 本项目基于 **MIT License** 开源，详见 [LICENSE](LICENSE)。
 
-- Upstream / 原项目：基于开源项目 [MorlachAU/DisplayPal](https://github.com/MorlachAU/DisplayPal)（MIT License，`Copyright (c) 2026 Ben Kirtland (MorlachAU)`）进行二次开发与界面重构。
-- Modifications / 维护者：`Copyright (c) 2026 Linexl`（[Linexl/DisplayFlow](https://github.com/Linexl/DisplayFlow)）。
+- **原项目声明**：基于 MIT 协议的开源项目 [MorlachAU/DisplayPal](https://github.com/MorlachAU/DisplayPal)（`Copyright (c) 2026 Ben Kirtland (MorlachAU)`）进行二次开发与界面重构。
+- **维护者**：`Copyright (c) 2026 Linexl`（[Linexl/DisplayFlow](https://github.com/Linexl/DisplayFlow)）。
+
+---
+
+## English
+
+A **Windows 10/11** system tray display manager with a native **Fluent Design (Twinkle Tray style)** UI for unified control of brightness, colour temperature, refresh rate, solar/fixed schedules, and app-aware profile switching.
+
+### Features
+
+- **Native Win11 Look**: Supports Light / Dark / Follow System themes and Mica blur for a clean Windows 11 feel.
+- **Quick Tray Flyout**: Left-click the tray icon to adjust brightness and colour temperature, switch profiles, or toggle Ambient Mode, Quick Dim, and Lock.
+- **Custom Profiles**: Includes Work, Code, Game, and Cinema profiles with auto-save and free add/delete; refresh rate defaults to the monitor's highest rate.
+- **App-Aware Switching**: Automatically switches profiles when launching games or selected apps, and reverts when you close them without flickering on Alt-Tab.
+- **Ambient Mode**: Smoothly shifts colour temperature throughout the day following the sun; pauses automatically during games and resumes on exit.
+- **Schedule**: Switch profiles at sunrise/sunset or fixed times, with one-click location detection.
+- **Global Hotkeys**: Easily enable, disable, rebind, or clear shortcuts for profiles, Quick Dim, and Lock.
+- **Subtle Notifications**: Shows a minimal bottom-right toast on profile switch that auto-closes in 2 seconds without stealing focus.
+- **Multi-Language & Preview Mode**: Automatically follows your system language (English / 简体中文); launch with `--debug` to preview UI changes safely.
+
+### Quick Start
+
+```powershell
+pip install -r requirements.txt
+pythonw main.py
+```
+
+Debug / dry-run mode (no real monitor changes):
+
+```powershell
+python main.py --debug
+```
+
+### Build
+
+```powershell
+pyinstaller --noconfirm --windowed --name "DisplayFlow" --icon "assets/icon.ico" --add-data "assets;assets" --add-data "lang;lang" --collect-all qfluentwidgets main.py
+```
+
+Installer script: [installer.iss](installer.iss) (Inno Setup 6+).
+
+### Requirements & Notes
+
+- **Windows 10 / 11**, Python 3.10+
+- External monitors require **DDC/CI** enabled in their OSD settings
+- Close **f.lux** if installed to avoid gamma ramp conflicts
+
+### License & Attribution
+
+Licensed under the **MIT License**. See [LICENSE](LICENSE) for full details.
+
+- **Upstream**: Based on the MIT-licensed open-source project [MorlachAU/DisplayPal](https://github.com/MorlachAU/DisplayPal) (`Copyright (c) 2026 Ben Kirtland (MorlachAU)`), redesigned and customized.
+- **Maintainer**: `Copyright (c) 2026 Linexl` ([Linexl/DisplayFlow](https://github.com/Linexl/DisplayFlow)).
