@@ -35,7 +35,7 @@
 
 ### 主要特性
 
-- **轻量化低占用**：<!-- METRICS_ZH_START -->安装包约 **30.0 MB**，后台托盘常驻内存约 **65 MB**<!-- METRICS_ZH_END -->，按需加载设置界面，开机静默无感运行。
+- **轻量化低占用**：<!-- METRICS_ZH_START -->安装包约 **25.4 MB**，后台托盘常驻内存约 **109 MB**<!-- METRICS_ZH_END -->，按需加载设置界面，开机静默无感运行。
 - **原生 Win11 风格**：支持浅色 / 深色 / 跟随系统主题和云母模糊效果，贴近 Windows 11 视觉体验。
 - **快捷托盘弹窗与状态指示**：左键点击托盘即可调节亮度、色温、切换场景，并快捷开关环境光、一键调暗与配置锁定；托盘图标角落小点直观显示当前状态（右上角橙黄：环境光，左下角灰黑：一键调暗，右下角红：已锁定）。
 - **多场景配置**：内置办公、编程、游戏、影院四种场景，支持自由增删、修改自动保存；刷新率默认使用显示器最高值。
@@ -104,7 +104,7 @@ A lightweight **Windows 10/11** system tray display manager with a native **Flue
 
 ### Features
 
-- **Lightweight & Low Footprint**: <!-- METRICS_EN_START -->**30.0 MB** installer, **~65 MB** idle tray memory<!-- METRICS_EN_END -->, with lazy-loaded settings UI for fast silent startup.
+- **Lightweight & Low Footprint**: <!-- METRICS_EN_START -->**25.4 MB** installer, **~109 MB** idle tray memory<!-- METRICS_EN_END -->, with lazy-loaded settings UI for fast silent startup.
 - **Native Win11 Look**: Supports Light / Dark / Follow System themes and Mica blur for a clean Windows 11 feel.
 - **Quick Tray Flyout & Status Dots**: Left-click the tray icon to adjust brightness and colour temperature, switch profiles, or toggle Ambient Mode, Quick Dim, and Lock. Subtle corner dots on the tray icon show active modes at a glance (top-right amber: Ambient, bottom-left dark gray: Quick Dim, bottom-right red: Locked).
 - **Custom Profiles**: Includes Work, Code, Game, and Cinema profiles with auto-save and free add/delete; refresh rate defaults to the monitor's highest rate.
