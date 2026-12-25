@@ -90,6 +90,9 @@ def _resolve_whats_new(zh_env: str, en_env: str, tag_name: str) -> tuple[list[st
 
 def build_release_notes(zh_env: str = "", en_env: str = "", tag_name: str = "") -> str:
     zh_notes, en_notes = _resolve_whats_new(zh_env, en_env, tag_name)
+    tag = str(tag_name or "").strip()
+    setup_name = f"DisplayFlow_{tag}_Setup.exe" if tag else "DisplayFlow_Setup.exe"
+    portable_name = f"DisplayFlow_{tag}_Portable.zip" if tag else "DisplayFlow_Portable.zip"
 
     sections = ["## 简体中文"]
     if zh_notes:
@@ -100,8 +103,8 @@ def build_release_notes(zh_env: str = "", en_env: str = "", tag_name: str = "") 
     sections.extend([
         "",
         "### 下载",
-        "- **DisplayFlow_Setup.exe** — Windows 安装程序（推荐）",
-        "- **DisplayFlow_Portable.zip** — 绿色便携版，解压即用，无需安装",
+        f"- **{setup_name}** — Windows 安装程序（推荐）",
+        f"- **{portable_name}** — 绿色便携版，解压即用，无需安装",
         "",
         "### 系统要求",
         "- Windows 10 或 Windows 11",
@@ -120,8 +123,8 @@ def build_release_notes(zh_env: str = "", en_env: str = "", tag_name: str = "") 
     sections.extend([
         "",
         "### Downloads",
-        "- **DisplayFlow_Setup.exe** — Windows installer (recommended)",
-        "- **DisplayFlow_Portable.zip** — Portable version, no install needed",
+        f"- **{setup_name}** — Windows installer (recommended)",
+        f"- **{portable_name}** — Portable version, no install needed",
         "",
         "### Requirements",
         "- Windows 10 or 11",

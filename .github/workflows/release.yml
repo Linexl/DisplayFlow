@@ -106,14 +106,17 @@ jobs:
 
       - name: Package portable archive
         shell: pwsh
+        env:
+          APP_TAG: ${{ steps.meta.outputs.tag }}
         run: |
           New-Item -ItemType Directory -Force -Path "release_assets" | Out-Null
-          Compress-Archive -Path "dist\DisplayFlow\*" -DestinationPath "release_assets\DisplayFlow_Portable.zip" -Force
+          Compress-Archive -Path "dist\DisplayFlow\*" -DestinationPath "release_assets\DisplayFlow_$($env:APP_TAG)_Portable.zip" -Force
 
       - name: Build Windows installer with Inno Setup
         shell: pwsh
         env:
           APP_VERSION: ${{ steps.meta.outputs.version }}
+          APP_TAG: ${{ steps.meta.outputs.tag }}
         run: |
           $iscc = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
           if (-not (Test-Path $iscc)) {
@@ -155,11 +158,12 @@ jobs:
             }
           }
 
-          & $iscc "/DMyAppVersion=$env:APP_VERSION" installer.iss
+          $setupBase = "DisplayFlow_$($env:APP_TAG)_Setup"
+          & $iscc "/DMyAppVersion=$env:APP_VERSION" "/DMyOutputBaseFilename=$setupBase" installer.iss
           if ($LASTEXITCODE -ne 0) {
             exit $LASTEXITCODE
           }
-          Copy-Item -Path "installer_output\DisplayFlow_Setup.exe" -Destination "release_assets\DisplayFlow_Setup.exe" -Force
+          Copy-Item -Path "installer_output\$setupBase.exe" -Destination "release_assets\$setupBase.exe" -Force
 
       - name: Generate bilingual release notes
         shell: pwsh
@@ -184,5 +188,5 @@ jobs:
           body_path: release_notes.md
           prerelease: ${{ inputs.prerelease == true }}
           files: |
-            release_assets/DisplayFlow_Setup.exe
-            release_assets/DisplayFlow_Portable.zip
+            release_assets/DisplayFlow_${{ steps.meta.outputs.tag }}_Setup.exe
+            release_assets/DisplayFlow_${{ steps.meta.outputs.tag }}_Portable.zip

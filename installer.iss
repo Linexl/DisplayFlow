@@ -23,7 +23,10 @@ DefaultGroupName={#MyAppName}
 AllowNoIcons=yes
 LicenseFile=LICENSE
 OutputDir=installer_output
-OutputBaseFilename=DisplayFlow_Setup
+#ifndef MyOutputBaseFilename
+  #define MyOutputBaseFilename "DisplayFlow_Setup"
+#endif
+OutputBaseFilename={#MyOutputBaseFilename}
 SetupIconFile=assets\icon.ico
 Compression=lzma2
 SolidCompression=yes

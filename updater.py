@@ -40,7 +40,7 @@ def _find_installer_url(assets):
         dl_url = asset.get("browser_download_url")
         if not dl_url:
             continue
-        if name == "displayflow_setup.exe":
+        if name.startswith("displayflow") and "setup" in name and name.endswith(".exe"):
             return dl_url
         if name.endswith(".exe") and fallback is None:
             fallback = dl_url
