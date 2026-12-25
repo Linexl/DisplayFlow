@@ -22,6 +22,12 @@
 
 一款 **Windows 10/11** 系统托盘显示器管理工具（**Fluent Design / Twinkle Tray** 风格），用于统一管理显示器亮度、色温、刷新率、定时计划与按前台应用自动切换场景。
 
+<p align="center">
+  <img src="docs/screenshots/flyout_zh.png" alt="托盘悬浮窗" width="270" valign="middle" />
+  &nbsp;&nbsp;
+  <img src="docs/screenshots/apps_zh.png" alt="应用感知设置界面" width="560" valign="middle" />
+</p>
+
 ### 主要特性
 
 - **原生 Win11 风格**：支持浅色 / 深色 / 跟随系统主题和云母模糊效果，贴近 Windows 11 视觉体验。
@@ -31,20 +37,9 @@
 - **环境光模式**：根据所在位置随一天中太阳变化平滑调节色温，玩游戏时自动暂停、退出后恢复。
 - **定时调整**：支持按日出/日落或固定时间自动切换场景，支持一键自动定位。
 - **开机 / 亮屏 / 唤醒自动校准**：开机、显示器亮屏或睡眠唤醒后，自动按当前规则重新核对并恢复应有的亮度、色温与刷新率，等待显示器就绪后再下发，避免错过定时切换。
-- **全局快捷键**：采用低冲突默认组合，可随时开关、自定义或清除场景切换、一键调暗、环境光与锁定快捷键。
+- **全局快捷键**：支持全局快捷键，可随时开关、自定义或清除场景切换、一键调暗、环境光与锁定快捷键。
 - **轻量通知**：切换场景时在右下角弹出简洁提示，2 秒自动消失，不打扰当前操作。
 - **多语言与调试模式**：启动自动跟随系统语言（支持 简体中文 / English / Deutsch / Français / Español / 日本語）；支持通过 `--debug` 启动预览界面而不改动显示器。
-
-### 默认快捷键
-
-均可在「设置 → 快捷键」中自由修改、清除或一键总开关：
-
-| 功能 | 默认快捷键 |
-| --- | --- |
-| 办公 / 编程 / 游戏 / 影院 | `Ctrl + Alt + Shift + 1` / `2` / `3` / `4` |
-| 一键调暗 | `Ctrl + Alt + Shift + D` |
-| 锁定 / 解锁配置 | `Ctrl + Alt + Shift + L` |
-| 环境光模式切换 | `Ctrl + Alt + Shift + A` |
 
 ### 快速开始
 
@@ -86,6 +81,12 @@ pyinstaller --noconfirm --windowed --name "DisplayFlow" --icon "assets/icon.ico"
 
 A **Windows 10/11** system tray display manager with a native **Fluent Design (Twinkle Tray style)** UI for unified control of brightness, colour temperature, refresh rate, solar/fixed schedules, and app-aware profile switching.
 
+<p align="center">
+  <img src="docs/screenshots/flyout_en.png" alt="Tray Flyout" width="270" valign="middle" />
+  &nbsp;&nbsp;
+  <img src="docs/screenshots/apps_en.png" alt="App-Aware Settings" width="560" valign="middle" />
+</p>
+
 ### Features
 
 - **Native Win11 Look**: Supports Light / Dark / Follow System themes and Mica blur for a clean Windows 11 feel.
@@ -95,20 +96,9 @@ A **Windows 10/11** system tray display manager with a native **Fluent Design (T
 - **Ambient Mode**: Smoothly shifts colour temperature throughout the day following the sun; pauses automatically during games and resumes on exit.
 - **Schedule**: Switch profiles at sunrise/sunset or fixed times, with one-click location detection.
 - **Auto-Sync on Boot, Wake & Screen-On**: After startup, monitor wake, or sleep resume, DisplayFlow automatically re-checks your current rules and restores the right brightness, colour temperature, and refresh rate once your monitor is ready—so scheduled changes aren't missed.
-- **Global Hotkeys**: Uses low-conflict default shortcuts; easily enable, disable, rebind, or clear shortcuts for profiles, Ambient Mode, Quick Dim, and Lock.
+- **Global Hotkeys**: Supports customizable global shortcuts that can be enabled, disabled, rebound, or cleared for profiles, Ambient Mode, Quick Dim, and Lock.
 - **Subtle Notifications**: Shows a minimal bottom-right toast on profile switch that auto-closes in 2 seconds without stealing focus.
 - **Multi-Language & Preview Mode**: Automatically follows your system language (English / 简体中文 / Deutsch / Français / Español / 日本語); launch with `--debug` to preview UI changes safely.
-
-### Default Hotkeys
-
-All shortcuts can be customized, cleared, or toggled globally under **Settings → Hotkeys**:
-
-| Action | Default Shortcut |
-| --- | --- |
-| Work / Code / Game / Cinema | `Ctrl + Alt + Shift + 1` / `2` / `3` / `4` |
-| Quick Dim | `Ctrl + Alt + Shift + D` |
-| Lock / Unlock Profile | `Ctrl + Alt + Shift + L` |
-| Toggle Ambient Mode | `Ctrl + Alt + Shift + A` |
 
 ### Quick Start
 
