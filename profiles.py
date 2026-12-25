@@ -13,6 +13,7 @@ class ProfileManager:
         self._lock = threading.Lock()
         self.on_switch = None          # callback(profile_name) — set after construction
         self.on_lock_change = None     # callback(locked: bool) — set after construction
+        self.on_unlock = None          # callback() — fired when transitioning locked -> unlocked
         self.on_dim_change = None      # callback(dimmed: bool) — set after construction
         self.on_ambient_change = None  # callback(ambient: bool) — set after construction
         self.on_apply_failed = None    # callback() — marks pending hardware sync retry
@@ -121,6 +122,11 @@ class ProfileManager:
         if self.on_lock_change:
             try:
                 self.on_lock_change(locked)
+            except Exception:
+                pass
+        if not locked and self.on_unlock:
+            try:
+                self.on_unlock()
             except Exception:
                 pass
         return locked

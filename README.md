@@ -6,7 +6,7 @@
   <img src="https://img.shields.io/badge/Python-3.10%2B-blue" alt="Python">
   <img src="https://img.shields.io/badge/Platform-Windows%2010%2F11-blue" alt="Platform">
   <img src="https://img.shields.io/badge/UI-PySide6%20Fluent-0078D4" alt="PySide6 Fluent">
-  <a href="https://github.com/Linexl/DisplayFlow/releases/latest"><img src="https://img.shields.io/badge/Version-2.0.6-informational" alt="Version"></a>
+  <a href="https://github.com/Linexl/DisplayFlow/releases/latest"><img src="https://img.shields.io/badge/Version-2.0.7-informational" alt="Version"></a>
   <img src="https://img.shields.io/badge/License-MIT-green" alt="License">
 </p>
 

@@ -890,6 +890,12 @@ class TrayFlyout(QWidget):
         set_slider_value_silently(self._ct_slider, _kelvin_to_tick(kelvin))
         self._ct_value.setText(f"{kelvin}K")
 
+        mon = display.get_cached_monitor_info()
+        if mon is not None and mon.get("brightness") is not None:
+            b_val = int(max(0, min(100, mon["brightness"])))
+            set_slider_value_silently(self._br_slider, b_val)
+            self._br_value.setText(f"{b_val}%")
+
         self._rebuild_profile_chips()
         self._refit()
 

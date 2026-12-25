@@ -181,7 +181,7 @@
     "language_auto": "システムに従う",
     "language_applied": "言語を {name} に切り替えました",
     "donate": "コーヒーをおごる",
-    "version": "DisplayFlow v2.0.6 — Linexl",
+    "version": "DisplayFlow v2.0.7 — Linexl",
     "version_hint": "v{version} — 詳細は「情報」タブをご覧ください"
   },
   "debug": {

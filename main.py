@@ -234,6 +234,7 @@ def main():
 
     pm.on_switch = on_switch
     pm.on_lock_change = lambda locked: tray.lock_changed_signal.emit(locked)
+    pm.on_unlock = lambda: reconciler.schedule_reconcile(reason="unlock", initial_delay_s=0.0)
     pm.on_dim_change = lambda dimmed: tray.dim_changed_signal.emit(dimmed)
     pm.on_ambient_change = lambda amb: tray.ambient_changed_signal.emit(amb)
     pm.on_apply_failed = reconciler.mark_pending_sync
