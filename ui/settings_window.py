@@ -60,6 +60,7 @@ import display
 from config import DEFAULTS
 from i18n import get_available_languages, load_language, t, t_profile
 from tray import render_app_icon, render_app_pixmap
+from ui.ambient_curve_dialog import AmbientCurveDialog
 from ui.dialogs import UpdateDialog
 from ui.fluent_components import (
     ComboRowCard,
@@ -190,13 +191,16 @@ class _GeneralPage(_BaseSettingsPage):
         self.notif_card.toggled.connect(lambda v: win.config.set("notifications_enabled", v))
         self.v_layout.addWidget(self.notif_card)
 
-        # Ambient mode (synced bidirectionally with tray & profile lock)
+        # Ambient mode (with curve editor button placed before the switch)
         self.ambient_card = SwitchRowCard(
             t("general.ambient"),
             t("general.ambient_desc"),
             checked=win.config.get("ambient_mode", False),
             parent=self.container,
         )
+        self.ambient_curve_btn = PushButton(t("general.ambient_curve_btn"), self.ambient_card)
+        self.ambient_curve_btn.clicked.connect(self._open_ambient_curve_dialog)
+        self.ambient_card.control_layout.insertWidget(0, self.ambient_curve_btn)
         self.ambient_card.toggled.connect(self._on_ambient_toggle)
         self.v_layout.addWidget(self.ambient_card)
 
@@ -254,18 +258,48 @@ class _GeneralPage(_BaseSettingsPage):
         self.win.config.set("auto_start", enabled)
         run_async(lambda: autostart.sync_autostart(self.win.config))
 
+    def _open_ambient_curve_dialog(self):
+        dlg = AmbientCurveDialog(self.win.config, sm=self.win.sm, parent=self.win)
+        if dlg.exec():
+            self.win.config.set(
+                "ambient_curve",
+                {
+                    "preset": dlg.selected_preset(),
+                    "custom_points": dlg.custom_points(),
+                },
+            )
+            self.win.show_info(t("ambient_curve.saved"))
+            if self.win.config.get("ambient_mode", False):
+                if self.win._on_ambient_curve_applied:
+                    self.win._on_ambient_curve_applied()
+                elif self.win.sm:
+                    sm = self.win.sm
+                    run_async(sm.apply_ambient_now, on_result=lambda _: self.win.refresh_displays_if_visible())
+
     def _on_ambient_toggle(self, enabled):
         self.win.config.set("ambient_mode", enabled)
         if enabled:
             self.win.config.set("profile_lock", False)
             if display.is_dimmed():
-                run_async(display.toggle_quick_dim)
+                t_ms = int(self.win.config.get("transition_ms", 400))
+                run_async(lambda: display.toggle_quick_dim(transition_ms=t_ms))
         self.win.sync_ambient_hints(enabled)
-        if enabled and self.win.sm:
+        if self.win._on_ambient_toggled:
+            try:
+                self.win._on_ambient_toggled(enabled, True)
+            except TypeError:
+                self.win._on_ambient_toggled(enabled)
+        elif enabled and self.win.sm:
             sm = self.win.sm
             run_async(sm.apply_ambient_now, on_result=lambda _: self.win.refresh_displays_if_visible())
-        if self.win._on_ambient_toggled:
-            self.win._on_ambient_toggled(enabled)
+        elif not enabled:
+            prof = self.win.config.get_profile(self.win.pm.get_active()) or {}
+            target_k = int(prof.get("colour_temp", 6500))
+            t_ms = int(self.win.config.get("transition_ms", 400))
+            run_async(
+                lambda: display.transition_colour_temperature(target_k, transition_ms=t_ms),
+                on_result=lambda _: self.win.refresh_displays_if_visible(),
+            )
         self.win.refresh_displays_if_visible()
 
     def _on_lang_change(self, idx):
@@ -560,7 +594,7 @@ class _ProfilesPage(_BaseSettingsPage):
         self.brightness_card.valueChanged.connect(lambda _: self._schedule_autosave())
         self.v_layout.addWidget(self.brightness_card)
 
-        # Colour temperature slider card (auto-save)
+        # Colour temperature slider card (preset value only, auto-save)
         self.temp_card = SliderRowCard(
             t("profiles.colour_temp"),
             1200, 6500, 6500, suffix="K",
@@ -568,12 +602,7 @@ class _ProfilesPage(_BaseSettingsPage):
             step=50,
             parent=self.container,
         )
-        self.temp_ambient_hint = CaptionLabel(t("general.ambient_override_hint"), self.temp_card)
-        self.temp_ambient_hint.setWordWrap(True)
-        self.temp_ambient_hint.setTextColor("#0078D4", "#4CC2FF")
-        self.temp_ambient_hint.setVisible(bool(win.config.get("ambient_mode", False)))
-        self.temp_card.layout().insertWidget(1, self.temp_ambient_hint)
-        self.temp_card.valueChanged.connect(self._on_temp_changed)
+        self.temp_card.valueChanged.connect(lambda _: self._schedule_autosave())
         self.v_layout.addWidget(self.temp_card)
 
         # Refresh rate (async populated, auto-save on change; 0 = highest available)
@@ -711,16 +740,6 @@ class _ProfilesPage(_BaseSettingsPage):
         enabled = bool(enabled)
         self.hotkey_widget.set_disabled_mode(not enabled)
         self.hotkey_card.setEnabled(enabled)
-
-    def set_ambient_hint_visible(self, visible):
-        self.temp_ambient_hint.setVisible(bool(visible))
-
-    def _on_temp_changed(self, _value):
-        if self._loading:
-            return
-        if self.win.config.get("ambient_mode", False):
-            self.win.disable_ambient_from_manual_colour()
-        self._schedule_autosave()
 
     def _schedule_autosave(self):
         if self._loading or not self._current_key:
@@ -1533,9 +1552,12 @@ class _DisplaysPage(_BaseSettingsPage):
             parent=win,
         )
         self.win = win
-        self._dispatcher = HardwareDispatcher(debounce_ms=40, source="displays", parent=self)
+        self._dispatcher = HardwareDispatcher(
+            debounce_ms=40, source="displays", config=win.config, parent=self
+        )
         self._refreshing = False
         self._last_refresh_ts = 0.0
+        self._monitor_fetch_gen = 0
         self._profile_keys = []
 
         # Card 1: Active Profile (right-aligned ComboBox, lock-only indicator)
@@ -1618,7 +1640,7 @@ class _DisplaysPage(_BaseSettingsPage):
         self.v_layout.addWidget(self.colour_slider_card)
 
         # Card 4: Transition Update Speed
-        ms = int(win.config.get("transition_ms", 0))
+        ms = int(win.config.get("transition_ms", 400))
         self.transition_card = SliderRowCard(
             t("general.transition"),
             minimum=0,
@@ -1639,22 +1661,59 @@ class _DisplaysPage(_BaseSettingsPage):
         self.transition_card.valueChanged.connect(self._on_transition_change)
         self.v_layout.addWidget(self.transition_card)
 
+        # Keep status readout labels synchronized frame-by-frame with slider animations
+        self.brightness_slider_card._animator.valueUpdated.connect(
+            lambda v: self._stat_labels["brightness"].setText(f"{int(v)}%")
+        )
+        self.colour_slider_card._animator.valueUpdated.connect(
+            lambda k: self._stat_labels["colour_temp"].setText(f"{int(k)}K")
+        )
+
         self.v_layout.addStretch(1)
         self.update_quick_state()
         QTimer.singleShot(250, lambda: self.refresh_displays_async(force=False))
 
+    def on_live_target(self, brightness, colour_temp, duration_ms, origin):
+        if origin == "displays_slider":
+            return
+        self._monitor_fetch_gen += 1
+        try:
+            if brightness is not None:
+                self.brightness_slider_card.animate_to(int(brightness), duration_ms)
+            if colour_temp is not None:
+                self.colour_slider_card.animate_to(int(colour_temp), duration_ms)
+        except RuntimeError:
+            pass
+
+    def on_live_profile(self, profile_name, locked):
+        try:
+            self.refresh_profile_options(active_key=profile_name)
+            self.profile_lock_label.setVisible(bool(locked))
+        except RuntimeError:
+            pass
+
     def _on_brightness_drag(self, val):
-        self._stat_labels["brightness"].setText(f"{int(val)}%")
-        self._dispatcher.schedule_brightness(val)
+        self._monitor_fetch_gen += 1
+        self.brightness_slider_card.stop_animation()
+        v = int(val)
+        self._stat_labels["brightness"].setText(f"{v}%")
+        self._dispatcher.schedule_brightness(v)
+        if self.win.live_bus is not None:
+            self.win.live_bus.emit_target(brightness=v, duration_ms=0, origin="displays_slider")
 
     def set_ambient_hint_visible(self, visible):
         self.colour_ambient_hint.setVisible(bool(visible))
 
     def _on_colour_drag(self, kelvin):
-        self._stat_labels["colour_temp"].setText(f"{int(kelvin)}K")
+        self._monitor_fetch_gen += 1
+        self.colour_slider_card.stop_animation()
+        k = int(kelvin)
+        self._stat_labels["colour_temp"].setText(f"{k}K")
         if self.win.config.get("ambient_mode", False):
             self.win.disable_ambient_from_manual_colour()
-        self._dispatcher.schedule_colour_temp(kelvin)
+        self._dispatcher.schedule_colour_temp(k)
+        if self.win.live_bus is not None:
+            self.win.live_bus.emit_target(colour_temp=k, duration_ms=0, origin="displays_slider")
 
     def _update_transition_label(self, ms):
         if ms == 0:
@@ -1685,22 +1744,33 @@ class _DisplaysPage(_BaseSettingsPage):
         key = self._profile_keys[idx]
         if key == self.win.pm.get_active():
             return
+        self._monitor_fetch_gen += 1
+        t_ms = int(self.win.config.get("transition_ms", 400))
+        profile = self.win.config.get_profile(key)
+        b = int(profile.get("brightness", 70)) if profile else None
+        k = int(profile.get("colour_temp", 6500)) if profile else None
+        if b is not None:
+            self.brightness_slider_card.animate_to(b, t_ms)
+        if k is not None:
+            self.colour_slider_card.animate_to(k, t_ms)
+        self.profile_lock_label.setVisible(True)
+        if self.win.live_bus is not None:
+            self.win.live_bus.emit_profile(key, True)
+            self.win.live_bus.emit_target(
+                brightness=b, colour_temp=k, duration_ms=t_ms, origin="profile_switch"
+            )
         run_async(
             lambda: self.win.pm.switch(key, force=True, source="manual", rule=f"profile:{key}"),
-            on_result=lambda _: self.update_quick_state(),
+            on_result=lambda _: self.update_quick_state(skip_sliders=True),
         )
 
-    def update_quick_state(self):
+    def update_quick_state(self, skip_sliders=False):
         """Update profile/lock/colour temp and cached monitor info synchronously (0ms)."""
         try:
             active = self.win.pm.get_active()
             self.profile_lock_label.setVisible(bool(self.win.pm.is_locked()))
             self.set_ambient_hint_visible(bool(self.win.config.get("ambient_mode", False)))
             self.refresh_profile_options(active_key=active)
-
-            kelvin = display.get_colour_temperature()
-            self._stat_labels["colour_temp"].setText(f"{int(kelvin)}K")
-            self.colour_slider_card.setValue(int(kelvin))
 
             rr = display.get_refresh_rate()
             self._stat_labels["refresh_rate"].setText(f"{rr} Hz" if rr else t("general.unknown"))
@@ -1709,10 +1779,27 @@ class _DisplaysPage(_BaseSettingsPage):
             if mon:
                 names = mon.get("names") or [mon.get("name", "Display")]
                 self._stat_labels["monitor"].setText(", ".join(names))
-                b = mon.get("brightness")
-                if b is not None:
-                    self._stat_labels["brightness"].setText(f"{int(b)}%")
-                    self.brightness_slider_card.setValue(int(b))
+
+            if skip_sliders:
+                return
+
+            if not self.colour_slider_card._animator.is_running():
+                if self.win.live_bus is not None and self.win.live_bus.last_colour_temp is not None:
+                    kelvin = int(self.win.live_bus.last_colour_temp)
+                else:
+                    kelvin = int(display.get_colour_temperature())
+                self._stat_labels["colour_temp"].setText(f"{kelvin}K")
+                self.colour_slider_card.setValue(kelvin)
+
+            if not self.brightness_slider_card._animator.is_running():
+                if self.win.live_bus is not None and self.win.live_bus.last_brightness is not None:
+                    b_val = int(max(0, min(100, self.win.live_bus.last_brightness)))
+                    self._stat_labels["brightness"].setText(f"{b_val}%")
+                    self.brightness_slider_card.setValue(b_val)
+                elif mon and mon.get("brightness") is not None:
+                    b_val = int(max(0, min(100, mon["brightness"])))
+                    self._stat_labels["brightness"].setText(f"{b_val}%")
+                    self.brightness_slider_card.setValue(b_val)
         except RuntimeError:
             pass
 
@@ -1724,6 +1811,7 @@ class _DisplaysPage(_BaseSettingsPage):
             return
 
         self._refreshing = True
+        my_gen = self._monitor_fetch_gen
         if force:
             try:
                 self._refresh_btn.start_spinning()
@@ -1763,18 +1851,21 @@ class _DisplaysPage(_BaseSettingsPage):
                 if mon:
                     names = mon.get("names") or [mon.get("name", "Display")]
                     self._stat_labels["monitor"].setText(", ".join(names))
-                    b = mon.get("brightness")
-                    if b is not None:
-                        self._stat_labels["brightness"].setText(f"{int(b)}%")
-                        self.brightness_slider_card.setValue(int(b))
-                    else:
-                        self._stat_labels["brightness"].setText(t("general.unknown"))
                 else:
                     self._stat_labels["monitor"].setText(t("displays.no_monitors"))
-                    self._stat_labels["brightness"].setText(t("general.unknown"))
 
-                self._stat_labels["colour_temp"].setText(f"{int(kelvin)}K")
-                self.colour_slider_card.setValue(int(kelvin))
+                stale = (my_gen != self._monitor_fetch_gen)
+                if not stale and not self.brightness_slider_card._animator.is_running():
+                    if mon and mon.get("brightness") is not None:
+                        b = int(mon["brightness"])
+                        self._stat_labels["brightness"].setText(f"{b}%")
+                        self.brightness_slider_card.setValue(b)
+                    else:
+                        self._stat_labels["brightness"].setText(t("general.unknown"))
+
+                if not stale and not self.colour_slider_card._animator.is_running():
+                    self._stat_labels["colour_temp"].setText(f"{int(kelvin)}K")
+                    self.colour_slider_card.setValue(int(kelvin))
                 self._stat_labels["refresh_rate"].setText(f"{rr} Hz" if rr else t("general.unknown"))
             except RuntimeError:
                 pass
@@ -2144,7 +2235,7 @@ class SettingsWindow(FluentWindow):
 
     logEntryAdded = Signal()
 
-    def __init__(self, config, profile_manager, hk=None, sm=None, app_detector=None):
+    def __init__(self, config, profile_manager, hk=None, sm=None, app_detector=None, live_bus=None):
         self._page_ani = None
         self._animating_widget = None
         super().__init__()
@@ -2154,6 +2245,7 @@ class SettingsWindow(FluentWindow):
         self.hk = hk
         self.sm = sm
         self._app_detector = app_detector
+        self.live_bus = live_bus
         self._force_quit = False
         self._shown_once = False
         self._logs_nav_item = None
@@ -2162,6 +2254,7 @@ class SettingsWindow(FluentWindow):
         self._on_profiles_changed = None
         self._on_language_changed = None
         self._on_ambient_toggled = None
+        self._on_ambient_curve_applied = None
         self._on_quit_for_update = None
         self._on_closed = None
 
@@ -2178,6 +2271,9 @@ class SettingsWindow(FluentWindow):
 
         self._init_window()
         self._build_pages()
+        if self.live_bus is not None:
+            self.live_bus.targetChanged.connect(self.displays_page.on_live_target)
+            self.live_bus.profileActivated.connect(self.displays_page.on_live_profile)
         self.navigationInterface.expand(useAni=False)
         self._apply_unified_surface()
         self._theme_cb = lambda _: QTimer.singleShot(0, self._apply_unified_surface)
@@ -2416,7 +2512,6 @@ class SettingsWindow(FluentWindow):
     def sync_ambient_hints(self, enabled):
         try:
             self.displays_page.set_ambient_hint_visible(enabled)
-            self.profiles_page.set_ambient_hint_visible(enabled)
         except RuntimeError:
             pass
 
@@ -2424,7 +2519,7 @@ class SettingsWindow(FluentWindow):
         try:
             self.general_page.ambient_card.setChecked(enabled)
             self.sync_ambient_hints(enabled)
-            self.refresh_displays_if_visible()
+            self.displays_page.update_quick_state(skip_sliders=True)
         except RuntimeError:
             pass
 
@@ -2434,7 +2529,10 @@ class SettingsWindow(FluentWindow):
         self.config.set("ambient_mode", False)
         self.sync_ambient_switch(False)
         if self._on_ambient_toggled:
-            self._on_ambient_toggled(False)
+            try:
+                self._on_ambient_toggled(False, False)
+            except TypeError:
+                self._on_ambient_toggled(False)
 
     def notify_profiles_changed(self):
         self.schedule_page.refresh_profile_options()
@@ -2503,6 +2601,16 @@ class SettingsWindow(FluentWindow):
             qconfig.themeChanged.disconnect(self._theme_cb)
         except (RuntimeError, TypeError):
             pass
+
+        if self.live_bus is not None:
+            try:
+                self.live_bus.targetChanged.disconnect(self.displays_page.on_live_target)
+            except (RuntimeError, TypeError):
+                pass
+            try:
+                self.live_bus.profileActivated.disconnect(self.displays_page.on_live_profile)
+            except (RuntimeError, TypeError):
+                pass
 
         logger = activity_log.get_logger()
         if logger is not None:

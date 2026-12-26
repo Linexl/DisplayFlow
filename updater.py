@@ -16,7 +16,7 @@ import urllib.request
 from pathlib import Path
 from urllib.parse import unquote
 
-CURRENT_VERSION = "2.0.11"
+CURRENT_VERSION = "2.0.12"
 GITHUB_REPO = "Linexl/DisplayFlow"
 RELEASES_URL = f"https://api.github.com/repos/{GITHUB_REPO}/releases/latest"
 LATEST_WEB_URL = f"https://github.com/{GITHUB_REPO}/releases/latest"

@@ -157,7 +157,8 @@
     "notifications": "Mostrar notificaciones al cambiar de perfil",
     "notifications_desc": "Muestra una notificación breve cada vez que cambia el perfil activo.",
     "ambient": "Modo ambiente (ajuste gradual según el sol)",
-    "ambient_desc": "Ajusta gradualmente la temperatura de color (3500K–6500K) según las coordenadas del horario.",
+    "ambient_desc": "Ajusta suavemente la temperatura de color según la curva activa de 24 horas. Pulsa Editar curva para elegir un ajuste o personalizarlo.",
+    "ambient_curve_btn": "Editar curva",
     "ambient_override_hint": "El modo ambiente está activo — ajustar el color manualmente lo desactivará",
     "transition": "Velocidad de transición",
     "instant": "Instantáneo",
@@ -314,5 +315,15 @@
     "rule_app_aware": "Detección de apps",
     "rule_current": "Actual",
     "rule_fallback": "Respaldo"
+  },
+  "ambient_curve": {
+    "title": "Curva de luz ambiente",
+    "current_target": "Objetivo a las {time}: {kelvin}K",
+    "preset_standard": "Estándar",
+    "preset_solar": "Amanecer y atardecer",
+    "preset_gentle": "Oficina suave",
+    "preset_sleep": "Sueño profundo",
+    "preset_custom": "Personalizado",
+    "saved": "Curva de luz ambiente guardada"
   }
 }

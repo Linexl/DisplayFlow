@@ -563,16 +563,36 @@ class AppDetector:
             return
         import activity_log
         import display
-        brightness = profile.get("brightness", 70)
-        colour_temp = profile.get("colour_temp", 6500)
+        brightness = int(profile.get("brightness", 70))
+        colour_temp = int(profile.get("colour_temp", 6500))
         refresh_rate = profile.get("refresh_rate", 0)
-        transition_ms = self.pm.config.get("transition_ms", 0)
+        transition_ms = int(self.pm.config.get("transition_ms", 400))
 
         if display.is_dimmed():
-            display.toggle_quick_dim()
+            display.clear_dim_state()
+            if self.pm.on_dim_change:
+                try:
+                    self.pm.on_dim_change(False)
+                except Exception:
+                    pass
 
         apply_colour = (priority >= 2) or (not bool(self.pm.config.get("ambient_mode", False)))
-        ok = display.apply_profile(brightness, colour_temp, transition_ms, apply_colour=apply_colour)
+        if self.pm.on_switch_start:
+            try:
+                self.pm.on_switch_start(
+                    profile_name,
+                    brightness,
+                    colour_temp if apply_colour else None,
+                    bool(self.pm.config.get("profile_lock", False)),
+                )
+            except Exception:
+                pass
+
+        res = display.apply_profile(brightness, colour_temp, transition_ms, apply_colour=apply_colour)
+        if res is None:
+            # Cancelled by a newer manual switch
+            return
+        ok = bool(res)
         rule_str = format_app_rule(priority, exe_path, profile_name)
         logged_colour = colour_temp if apply_colour else int(display.get_colour_temperature())
         detail = "debug" if display.is_debug_mode() else ("" if ok else "ddc_write_failed")

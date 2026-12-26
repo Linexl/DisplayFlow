@@ -157,7 +157,8 @@
     "notifications": "Show notifications on profile switch",
     "notifications_desc": "Display a toast notification whenever the active profile changes.",
     "ambient": "Ambient mode (gradual colour shift with sun)",
-    "ambient_desc": "Gradually shifts colour temperature (3500K–6500K) following the sun based on the coordinates in Schedule.",
+    "ambient_desc": "Smoothly adjusts colour temperature along the active 24-hour curve. Click Edit Curve to choose a preset or customize it.",
+    "ambient_curve_btn": "Edit Curve",
     "ambient_override_hint": "Ambient mode is active — manually adjusting colour temp will turn it off",
     "transition": "Transition Speed",
     "instant": "Instant",
@@ -314,5 +315,15 @@
     "rule_app_aware": "App-Aware",
     "rule_current": "Current",
     "rule_fallback": "Fallback"
+  },
+  "ambient_curve": {
+    "title": "Ambient Colour Curve",
+    "current_target": "Target at {time}: {kelvin}K",
+    "preset_standard": "Standard",
+    "preset_solar": "Sunrise & Sunset",
+    "preset_gentle": "Gentle Office",
+    "preset_sleep": "Deep Sleep",
+    "preset_custom": "Custom",
+    "saved": "Ambient colour curve saved"
   }
 }

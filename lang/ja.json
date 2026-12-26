@@ -157,7 +157,8 @@
     "notifications": "プロファイル切り替え時に通知を表示",
     "notifications_desc": "プロファイルが変更されたときに右下に短い通知を表示します。",
     "ambient": "環境光モード（太陽に合わせて色温度を自動調整）",
-    "ambient_desc": "スケジュールの座標に基づき、色温度（3500K–6500K）を太陽の位置に合わせて滑らかに調整します。",
+    "ambient_desc": "有効な 24 時間カーブに沿って色温度を滑らかに調整します。「カーブ調整」からプリセット選択やカスタマイズができます。",
+    "ambient_curve_btn": "カーブ調整",
     "ambient_override_hint": "環境光モードが有効です — 色温度を手動調整すると自動でオフになります",
     "transition": "切り替え速度",
     "instant": "即時",
@@ -314,5 +315,15 @@
     "rule_app_aware": "アプリ連携",
     "rule_current": "現在",
     "rule_fallback": "フォールバック"
+  },
+  "ambient_curve": {
+    "title": "環境光色温度カーブ",
+    "current_target": "現在 {time} の目標：{kelvin}K",
+    "preset_standard": "標準",
+    "preset_solar": "日の出・日の入り",
+    "preset_gentle": "やさしいオフィス",
+    "preset_sleep": "快眠",
+    "preset_custom": "カスタム",
+    "saved": "環境光カーブを保存しました"
   }
 }

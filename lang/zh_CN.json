@@ -157,7 +157,8 @@
     "notifications": "切换配置时显示通知",
     "notifications_desc": "切换配置时弹出系统通知提示。",
     "ambient": "环境光模式（随太阳位置平滑调节色温）",
-    "ambient_desc": "根据「定时调整」中的经纬度坐标，随一天中太阳高度平滑过渡色温（3500K–6500K）。",
+    "ambient_desc": "按当前 24 小时色温曲线平滑调节屏幕色温，点击「调节曲线」可选择预设或自定义。",
+    "ambient_curve_btn": "调节曲线",
     "ambient_override_hint": "环境光感知已开启，手动调整色温将自动关闭环境光感知",
     "transition": "过渡速度",
     "instant": "立即",
@@ -314,5 +315,15 @@
     "rule_app_aware": "应用感知",
     "rule_current": "当前场景",
     "rule_fallback": "回退场景"
+  },
+  "ambient_curve": {
+    "title": "环境光色温曲线",
+    "current_target": "当前 {time} 目标色温：{kelvin}K",
+    "preset_standard": "标准护眼",
+    "preset_solar": "日出日落",
+    "preset_gentle": "柔和办公",
+    "preset_sleep": "深度助眠",
+    "preset_custom": "自定义",
+    "saved": "已保存环境光色温曲线"
   }
 }

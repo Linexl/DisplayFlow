@@ -35,7 +35,7 @@ jobs:
           python -m pip install --upgrade pip
           pip install -r requirements.txt
 
-      - name: Capture 4 README screenshots
+      - name: Capture 6 README screenshots
         shell: pwsh
         run: |
           python scripts/capture_screenshots.py
@@ -50,6 +50,6 @@ jobs:
           }
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add docs/screenshots/flyout_zh.png docs/screenshots/apps_zh.png docs/screenshots/flyout_en.png docs/screenshots/apps_en.png
+          git add docs/screenshots/flyout_zh.png docs/screenshots/apps_zh.png docs/screenshots/ambient_curve_zh.png docs/screenshots/flyout_en.png docs/screenshots/apps_en.png docs/screenshots/ambient_curve_en.png
           git commit -m "docs: update README screenshots [skip ci]"
           git push

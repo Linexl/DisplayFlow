@@ -10,9 +10,9 @@ from pathlib import Path
 
 
 DEFAULTS = {
-    "version": 5,
+    "version": 6,
     "active_profile": "Work",
-    "transition_ms": 0,
+    "transition_ms": 400,
     "auto_start": True,
     "schedule_enabled": False,
     "first_run_complete": False,
@@ -25,6 +25,10 @@ DEFAULTS = {
     "quick_dim_hotkey": "ctrl+alt+shift+d",
     "profile_lock": False,
     "ambient_mode": False,
+    "ambient_curve": {
+        "preset": "standard",
+        "custom_points": [6500] * 24,
+    },
     "notifications_enabled": True,
     "profiles": {
         "Work": {"brightness": 80, "colour_temp": 6500, "hotkey": "ctrl+alt+shift+1", "refresh_rate": 0},
@@ -160,6 +164,10 @@ class Config:
                         if str(self._data.get("quick_dim_hotkey", "")).strip().lower() == "ctrl+alt+d":
                             self._data["quick_dim_hotkey"] = "ctrl+alt+shift+d"
                         self._data["version"] = 5
+                    if loaded_ver < 6:
+                        if loaded.get("transition_ms", 0) == 0:
+                            self._data["transition_ms"] = 400
+                        self._data["version"] = 6
                     profiles_map = self._data.get("profiles", {})
                     if profiles_map and self._data.get("active_profile") not in profiles_map:
                         self._data["active_profile"] = next(iter(profiles_map))
@@ -167,6 +175,29 @@ class Config:
                     self._data = defaults
             else:
                 self._data = defaults
+            # Normalize ambient_curve structure and 24 hourly 50K points on every load
+            raw_curve = self._data.get("ambient_curve")
+            if not isinstance(raw_curve, dict):
+                raw_curve = {}
+            preset = str(raw_curve.get("preset", "standard") or "standard").strip().lower()
+            if preset not in ("standard", "solar", "gentle", "sleep", "custom"):
+                preset = "standard"
+            raw_pts = raw_curve.get("custom_points")
+            if isinstance(raw_pts, list) and len(raw_pts) == 24:
+                custom_pts = []
+                for v in raw_pts:
+                    try:
+                        k = float(v)
+                    except (TypeError, ValueError):
+                        k = 6500.0
+                    k = max(1200.0, min(6500.0, k))
+                    custom_pts.append(max(1200, min(6500, int(round(k / 50.0) * 50))))
+            else:
+                custom_pts = [6500] * 24
+            self._data["ambient_curve"] = {
+                "preset": preset,
+                "custom_points": custom_pts,
+            }
             self._data["language"] = i18n.normalize_language_code(self._data.get("language", "auto"))
             self._save_unlocked()
 

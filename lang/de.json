@@ -157,7 +157,8 @@
     "notifications": "Benachrichtigungen beim Profilwechsel anzeigen",
     "notifications_desc": "Zeigt eine kurze Benachrichtigung an, sobald sich das aktive Profil ändert.",
     "ambient": "Umgebungslicht-Modus (Farbtemperatur nach Sonnenstand)",
-    "ambient_desc": "Passt die Farbtemperatur (3500K–6500K) anhand der Koordinaten im Zeitplan dem Sonnenstand an.",
+    "ambient_desc": "Passt die Farbtemperatur sanft entlang der aktiven 24-Stunden-Kurve an. Klicke auf Kurve bearbeiten für Vorlagen oder eigene Werte.",
+    "ambient_curve_btn": "Kurve bearbeiten",
     "ambient_override_hint": "Umgebungslicht ist aktiv — manuelles Ändern der Farbtemperatur schaltet es aus",
     "transition": "Übergangsgeschwindigkeit",
     "instant": "Sofort",
@@ -314,5 +315,15 @@
     "rule_app_aware": "App-Erkennung",
     "rule_current": "Aktuell",
     "rule_fallback": "Fallback"
+  },
+  "ambient_curve": {
+    "title": "Umgebungslicht-Kurve",
+    "current_target": "Ziel um {time}: {kelvin}K",
+    "preset_standard": "Standard",
+    "preset_solar": "Sonnenauf-/untergang",
+    "preset_gentle": "Sanftes Büro",
+    "preset_sleep": "Tiefschlaf",
+    "preset_custom": "Benutzerdefiniert",
+    "saved": "Umgebungslicht-Kurve gespeichert"
   }
 }

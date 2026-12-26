@@ -3,7 +3,17 @@ DisplayFlow — Reusable Twinkle Tray Style Fluent Components
 Built on PySide6-Fluent-Widgets (WinUI 3 / Windows 11 aesthetic).
 """
 
-from PySide6.QtCore import Property, QEasingCurve, QPropertyAnimation, QRectF, Qt, QTimer, Signal
+from PySide6.QtCore import (
+    Property,
+    QEasingCurve,
+    QObject,
+    QPropertyAnimation,
+    QRectF,
+    Qt,
+    QTimer,
+    QVariantAnimation,
+    Signal,
+)
 from PySide6.QtGui import QColor, QIcon, QKeySequence, QPainter, QPainterPath, QPen, QPixmap
 from PySide6.QtWidgets import (
     QApplication,
@@ -175,6 +185,81 @@ def set_slider_value_silently(slider, value):
     slider.update()
 
 
+class SmoothSliderAnimator(QObject):
+    """Smoothly animates a Slider and optional value label using ease-out cubic interpolation."""
+
+    valueUpdated = Signal(int)
+
+    def __init__(self, slider, label=None, fmt=None, to_slider=None, from_slider=None, parent=None):
+        super().__init__(parent)
+        self._slider = slider
+        self._label = label
+        self._fmt = fmt or str
+        self._to_slider = to_slider or int
+        self._from_slider = from_slider or int
+        self._target = None
+
+        self._ani = QVariantAnimation(self)
+        self._ani.setEasingCurve(QEasingCurve.OutCubic)
+        self._ani.valueChanged.connect(self._on_step)
+        self._ani.finished.connect(self._on_finished)
+
+    def target(self):
+        return self._target
+
+    def is_running(self):
+        return self._ani.state() == QVariantAnimation.Running
+
+    def stop(self):
+        if self._ani.state() == QVariantAnimation.Running:
+            self._ani.stop()
+        self._target = None
+
+    def _apply_real(self, real_val):
+        tick = self._to_slider(real_val)
+        disp = self._from_slider(tick)
+        try:
+            set_slider_value_silently(self._slider, tick)
+            if self._label is not None:
+                self._label.setText(self._fmt(disp))
+            self.valueUpdated.emit(int(disp))
+        except RuntimeError:
+            pass
+
+    def _on_step(self, val):
+        try:
+            real_val = int(round(float(val)))
+        except (TypeError, ValueError):
+            return
+        self._apply_real(real_val)
+
+    def _on_finished(self):
+        tgt = self._target
+        self._target = None
+        if tgt is not None:
+            self._apply_real(tgt)
+
+    def animate_to(self, target_real, duration_ms=0):
+        target_real = int(target_real)
+        if self.is_running() and self._target == target_real:
+            return
+        self._ani.stop()
+        try:
+            start_real = int(self._from_slider(self._slider.value()))
+            visible = self._slider.isVisible()
+        except RuntimeError:
+            return
+        if duration_ms <= 0 or start_real == target_real or not visible:
+            self._target = None
+            self._apply_real(target_real)
+            return
+        self._target = target_real
+        self._ani.setDuration(max(120, min(700, int(duration_ms))))
+        self._ani.setStartValue(float(start_real))
+        self._ani.setEndValue(float(target_real))
+        self._ani.start()
+
+
 def safe_icon(name, fallback=FIF.SETTING):
     """Safely look up a FluentIcon enum member across library versions."""
     return getattr(FIF, name, fallback)
@@ -337,6 +422,16 @@ class SliderRowCard(CardWidget):
         self.slider.valueChanged.connect(self._on_value_changed)
         layout.addWidget(self.slider)
 
+        self._animator = SmoothSliderAnimator(
+            self.slider,
+            label=self.value_label,
+            fmt=lambda v: f"{int(v)}{self._suffix}",
+            to_slider=self._to_slider,
+            from_slider=self._from_slider,
+            parent=self,
+        )
+        self.slider.sliderPressed.connect(self.stop_animation)
+
     def _to_slider(self, value):
         if self._step > 1:
             return max(0, min(self._max_tick, round((int(value) - self._min) / self._step)))
@@ -348,6 +443,7 @@ class SliderRowCard(CardWidget):
         return int(slider_val)
 
     def _on_value_changed(self, slider_val):
+        self._animator.stop()
         real_val = self._from_slider(slider_val)
         self.value_label.setText(f"{real_val}{self._suffix}")
         self.valueChanged.emit(real_val)
@@ -355,7 +451,14 @@ class SliderRowCard(CardWidget):
     def value(self):
         return self._from_slider(self.slider.value())
 
+    def stop_animation(self):
+        self._animator.stop()
+
+    def animate_to(self, value, duration_ms=0):
+        self._animator.animate_to(int(value), duration_ms)
+
     def setValue(self, value):
+        self._animator.stop()
         tick = self._to_slider(value)
         real_val = self._from_slider(tick)
         set_slider_value_silently(self.slider, tick)

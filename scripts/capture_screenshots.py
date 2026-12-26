@@ -1,10 +1,12 @@
 """
 DisplayFlow — Automated README Screenshot Generator
-Renders crisp 4x fixed-path screenshots into docs/screenshots/:
-  - flyout_zh.png  (Chinese TrayFlyout)
-  - apps_zh.png    (Chinese SettingsWindow — App-Aware page)
-  - flyout_en.png  (English TrayFlyout)
-  - apps_en.png    (English SettingsWindow — App-Aware page)
+Renders crisp 6x fixed-path screenshots into docs/screenshots/:
+  - flyout_zh.png        (Chinese TrayFlyout)
+  - apps_zh.png          (Chinese SettingsWindow — App-Aware page)
+  - ambient_curve_zh.png (Chinese AmbientColourCurve dialog)
+  - flyout_en.png        (English TrayFlyout)
+  - apps_en.png          (English SettingsWindow — App-Aware page)
+  - ambient_curve_en.png (English AmbientColourCurve dialog)
 
 Runs safely in debug mode (simulated monitor, isolated temp config).
 Can be executed locally on Windows 11 or automatically in GitHub Actions.
@@ -50,6 +52,8 @@ def main():
         import display
         import i18n
         from profiles import ProfileManager
+        from scheduler import ScheduleManager
+        from ui.ambient_curve_dialog import AmbientCurveDialog
         from ui.settings_window import SettingsWindow, apply_global_theme
         from ui.tray_flyout import TrayFlyout
 
@@ -94,6 +98,7 @@ def main():
             cfg.set("mica_enabled", False)  # crisp solid Fluent light surface without DWM Mica
             cfg.set("active_profile", "Work")
             cfg.set("ambient_mode", False)
+            cfg.set("ambient_curve", {"preset": "standard", "custom_points": [6500] * 24})
             cfg.set("profile_lock", False)
             cfg.set("hotkeys_enabled", True)
             cfg.set("app_aware_enabled", True)
@@ -107,6 +112,7 @@ def main():
             ])
 
             pm = ProfileManager(cfg)
+            sm = ScheduleManager(pm, cfg)
 
             # 1. TrayFlyout screenshot (hide debug banner for clean README visual)
             flyout = TrayFlyout(pm, cfg)
@@ -151,6 +157,21 @@ def main():
             apps_path = OUT_DIR / f"apps_{suffix}.png"
             assert apps_pm.save(str(apps_path), "PNG"), f"Failed to save {apps_path}"
             print(f"SAVED: {apps_path.relative_to(ROOT_DIR)} ({apps_pm.width()}x{apps_pm.height()})")
+
+            # 3. AmbientCurveDialog standalone card screenshot
+            dlg = AmbientCurveDialog(cfg, sm=sm, parent=win)
+            dlg.setAttribute(Qt.WA_ShowWithoutActivating, True)
+            dlg.show()
+            _flush(app, 220)
+            curve_pm = dlg.widget.grab()
+            curve_path = OUT_DIR / f"ambient_curve_{suffix}.png"
+            assert curve_pm.save(str(curve_path), "PNG"), f"Failed to save {curve_path}"
+            print(f"SAVED: {curve_path.relative_to(ROOT_DIR)} ({curve_pm.width()}x{curve_pm.height()})")
+            dlg.hide()
+            dlg.close()
+            dlg.deleteLater()
+            _flush(app, 60)
+
             win._force_quit = True
             win.hide()
             win.deleteLater()

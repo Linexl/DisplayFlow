@@ -157,7 +157,8 @@
     "notifications": "Afficher les notifications de changement",
     "notifications_desc": "Affiche une notification discrète à chaque changement de profil.",
     "ambient": "Mode ambiant (variation douce selon le soleil)",
-    "ambient_desc": "Ajuste progressivement la température (3500K–6500K) selon les coordonnées de Planification.",
+    "ambient_desc": "Ajuste en douceur la température de couleur selon la courbe active sur 24 heures. Cliquez sur Modifier la courbe pour choisir ou personnaliser.",
+    "ambient_curve_btn": "Modifier la courbe",
     "ambient_override_hint": "Le mode ambiant est actif — régler la couleur manuellement le désactivera",
     "transition": "Vitesse de transition",
     "instant": "Instantané",
@@ -314,5 +315,15 @@
     "rule_app_aware": "Détection d'apps",
     "rule_current": "Actuel",
     "rule_fallback": "Secours"
+  },
+  "ambient_curve": {
+    "title": "Courbe de lumière ambiante",
+    "current_target": "Cible à {time} : {kelvin}K",
+    "preset_standard": "Standard",
+    "preset_solar": "Lever et coucher",
+    "preset_gentle": "Bureau doux",
+    "preset_sleep": "Sommeil profond",
+    "preset_custom": "Personnalisé",
+    "saved": "Courbe de lumière ambiante enregistrée"
   }
 }

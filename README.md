@@ -24,11 +24,12 @@
 
 <table>
   <tr>
-    <td align="center" valign="middle" width="35%">
-      <img src="docs/screenshots/flyout_zh.png" alt="托盘悬浮窗" width="92%" />
+    <td align="center" valign="middle" width="40%">
+      <img src="docs/screenshots/flyout_zh.png" alt="托盘悬浮窗" width="96%" /><br/><br/>
+      <img src="docs/screenshots/ambient_curve_zh.png" alt="24 小时环境光色温曲线" width="96%" />
     </td>
-    <td align="center" valign="middle" width="65%">
-      <img src="docs/screenshots/apps_zh.png" alt="应用感知设置界面" width="96%" />
+    <td align="center" valign="middle" width="60%">
+      <img src="docs/screenshots/apps_zh.png" alt="应用感知设置界面" width="98%" />
     </td>
   </tr>
 </table>
@@ -40,7 +41,7 @@
 - **快捷托盘弹窗与状态指示**：左键点击托盘即可调节亮度、色温、切换场景，并快捷开关环境光、一键调暗与配置锁定；托盘图标角落小点直观显示当前状态（右上角橙黄：环境光，左下角灰黑：一键调暗，右下角红：已锁定）。
 - **多场景配置**：内置办公、编程、游戏、影院四种场景，支持自由增删、修改自动保存；刷新率默认使用显示器最高值。
 - **应用感知**：启动游戏或指定办公应用时自动切换对应场景，退出后自动恢复，切窗不会频繁闪烁。
-- **环境光模式**：根据所在位置随一天中太阳变化平滑调节色温，玩游戏时自动暂停、退出后恢复。
+- **环境光模式与 24 小时色温曲线**：提供可视化 24 小时色温曲线调节弹窗（X 轴时间，Y 轴 50K 步进色温调节），内置标准护眼、日出日落、柔和办公、深度助眠与自定义等多套配置，拖动曲线节点自动切换为「自定义」（初始默认全 6500K）；玩游戏时自动暂停、退出后恢复。
 - **定时调整**：支持按日出/日落或固定时间自动切换场景，支持一键自动定位。
 - **开机 / 亮屏 / 唤醒自动校准**：开机、显示器亮屏或睡眠唤醒后，自动按当前规则重新核对并恢复应有的亮度、色温与刷新率，等待显示器就绪后再下发，避免错过定时切换。
 - **全局快捷键**：支持全局快捷键，可随时开关、自定义或清除场景切换、一键调暗、环境光与锁定快捷键。
@@ -93,11 +94,12 @@ A lightweight **Windows 10/11** system tray display manager with a native **Flue
 
 <table>
   <tr>
-    <td align="center" valign="middle" width="35%">
-      <img src="docs/screenshots/flyout_en.png" alt="Tray Flyout" width="92%" />
+    <td align="center" valign="middle" width="40%">
+      <img src="docs/screenshots/flyout_en.png" alt="Tray Flyout" width="96%" /><br/><br/>
+      <img src="docs/screenshots/ambient_curve_en.png" alt="24-Hour Ambient Colour Curve" width="96%" />
     </td>
-    <td align="center" valign="middle" width="65%">
-      <img src="docs/screenshots/apps_en.png" alt="App-Aware Settings" width="96%" />
+    <td align="center" valign="middle" width="60%">
+      <img src="docs/screenshots/apps_en.png" alt="App-Aware Settings" width="98%" />
     </td>
   </tr>
 </table>
@@ -109,7 +111,7 @@ A lightweight **Windows 10/11** system tray display manager with a native **Flue
 - **Quick Tray Flyout & Status Dots**: Left-click the tray icon to adjust brightness and colour temperature, switch profiles, or toggle Ambient Mode, Quick Dim, and Lock. Subtle corner dots on the tray icon show active modes at a glance (top-right amber: Ambient, bottom-left dark gray: Quick Dim, bottom-right red: Locked).
 - **Custom Profiles**: Includes Work, Code, Game, and Cinema profiles with auto-save and free add/delete; refresh rate defaults to the monitor's highest rate.
 - **App-Aware Switching**: Automatically switches profiles when launching games or selected apps, and reverts when you close them without flickering on Alt-Tab.
-- **Ambient Mode**: Smoothly shifts colour temperature throughout the day following the sun; pauses automatically during games and resumes on exit.
+- **Ambient Mode & 24-Hour Colour Curve**: Features an interactive 24-hour colour temperature curve editor (X-axis time, Y-axis 50K step) with built-in presets (Standard, Sunrise & Sunset, Gentle Office, Deep Sleep) plus a persistent Custom profile (initialized to flat 6500K, auto-selected when dragging the curve); pauses automatically during games and resumes on exit.
 - **Schedule**: Switch profiles at sunrise/sunset or fixed times, with one-click location detection.
 - **Auto-Sync on Boot, Wake & Screen-On**: After startup, monitor wake, or sleep resume, DisplayFlow automatically re-checks your current rules and restores the right brightness, colour temperature, and refresh rate once your monitor is ready—so scheduled changes aren't missed.
 - **Global Hotkeys**: Supports customizable global shortcuts that can be enabled, disabled, rebound, or cleared for profiles, Ambient Mode, Quick Dim, and Lock.

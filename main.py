@@ -40,7 +40,7 @@ from tray import TrayApp, get_app_icon_path, render_app_icon
 from ui.dialogs import FirstRunDialog, UpdateDialog
 from ui.settings_window import SettingsWindow, apply_global_theme
 from ui.tray_flyout import TrayFlyout
-from ui.workers import HardwareDispatcher, run_async
+from ui.workers import HardwareDispatcher, LiveDisplayBus, run_async
 from updater import check_for_update
 
 
@@ -144,10 +144,11 @@ def main():
     sm = ScheduleManager(pm, config)
     appdet = AppDetector(config, pm)
     watchdog_stop = threading.Event()
-    dispatcher = HardwareDispatcher(debounce_ms=40, source="flyout")
+    live_bus = LiveDisplayBus()
+    dispatcher = HardwareDispatcher(debounce_ms=40, source="flyout", config=config)
 
     # 5. Twinkle Tray style flyout & system tray
-    flyout = TrayFlyout(pm, config, dispatcher=dispatcher)
+    flyout = TrayFlyout(pm, config, dispatcher=dispatcher, live_bus=live_bus)
 
     settings_holder = {"win": None}
 
@@ -200,17 +201,25 @@ def main():
         lambda reason: reconciler.schedule_reconcile(reason=reason)
     )
 
+    def apply_ambient_curve_now():
+        t_ms = int(config.get("transition_ms", 400))
+        target_k = sm.get_ambient_temp_now()
+        if target_k is not None and not sm.is_ambient_paused():
+            live_bus.emit_target(colour_temp=target_k, duration_ms=t_ms, origin="ambient")
+        run_async(lambda: sm.apply_ambient_now(transition_ms=t_ms))
+
     def build_settings_window(pos=None, page_key=None, lang_toast=None):
         old_win = settings_holder["win"]
         new_win = SettingsWindow(
-            config, pm, hk=hk, sm=sm, app_detector=appdet
+            config, pm, hk=hk, sm=sm, app_detector=appdet, live_bus=live_bus
         )
         new_win._on_profiles_changed = tray.refresh_profiles
         new_win._on_language_changed = on_language_changed
-        new_win._on_ambient_toggled = lambda en: (
-            tray.ambient_changed_signal.emit(en),
+        new_win._on_ambient_toggled = lambda en, restore=True: (
+            tray.ambient_changed_signal.emit(en, restore),
             tray.lock_changed_signal.emit(False) if en else None,
         )
+        new_win._on_ambient_curve_applied = apply_ambient_curve_now
         new_win._on_quit_for_update = quit_app
         new_win._on_closed = on_settings_closed
         settings_holder["win"] = new_win
@@ -244,15 +253,41 @@ def main():
     def on_switch(profile_name):
         tray.update_tooltip(profile_name)
 
+    def on_switch_start(profile_name, brightness, colour_temp, locked):
+        t_ms = int(config.get("transition_ms", 400))
+        live_bus.emit_profile(profile_name, locked)
+        live_bus.emit_target(
+            brightness=brightness,
+            colour_temp=colour_temp,
+            duration_ms=t_ms,
+            origin="profile_switch",
+        )
+
+    def on_hk_dim_toggle(dimmed):
+        tray.dim_changed_signal.emit(dimmed)
+        b = display.get_cached_brightness()
+        if b is not None:
+            live_bus.emit_target(
+                brightness=b,
+                duration_ms=int(config.get("transition_ms", 400)),
+                origin="dim",
+            )
+
     pm.on_switch = on_switch
+    pm.on_switch_start = on_switch_start
     pm.on_lock_change = lambda locked: tray.lock_changed_signal.emit(locked)
     pm.on_unlock = lambda: reconciler.schedule_reconcile(reason="unlock", initial_delay_s=0.0)
     pm.on_dim_change = lambda dimmed: tray.dim_changed_signal.emit(dimmed)
-    pm.on_ambient_change = lambda amb: tray.ambient_changed_signal.emit(amb)
+    pm.on_ambient_change = lambda amb: tray.ambient_changed_signal.emit(amb, False)
     pm.on_apply_failed = reconciler.mark_pending_sync
-    hk.on_dim_toggle = lambda dimmed: tray.dim_changed_signal.emit(dimmed)
-    hk.on_ambient_toggle = lambda en: tray.ambient_changed_signal.emit(en)
+    hk.on_dim_toggle = on_hk_dim_toggle
+    hk.on_ambient_toggle = lambda en: tray.ambient_changed_signal.emit(en, True)
     sm.set_ambient_pause_check(appdet.is_high_priority_active)
+    sm.on_ambient_temp_applied = lambda k: live_bus.emit_target(
+        colour_temp=int(k),
+        duration_ms=int(config.get("transition_ms", 400)),
+        origin="ambient",
+    )
     appdet.on_high_priority_exit = (
         lambda fallback=None: reconciler.schedule_reconcile(
             reason="app_exit", fallback_profile=fallback
@@ -263,41 +298,85 @@ def main():
     # Sync tray/flyout changes back into SettingsWindow
     flyout.dimStateChanged.connect(lambda d: tray.dim_changed_signal.emit(d))
     flyout.lockStateChanged.connect(lambda l: tray.lock_changed_signal.emit(l))
-    flyout.ambientStateChanged.connect(lambda amb: tray.ambient_changed_signal.emit(amb))
+    flyout.ambientStateChanged.connect(
+        lambda amb, restore: tray.ambient_changed_signal.emit(amb, restore)
+    )
 
-    def on_ambient_changed_ui(en):
+    def on_ambient_changed_ui(en, restore_profile_colour=False):
         win = settings_holder["win"]
         if win is not None:
             win.sync_ambient_switch(en)
+        t_ms = int(config.get("transition_ms", 400))
         if en:
-            run_async(
-                sm.apply_ambient_now,
-                on_result=lambda _: settings_holder["win"].refresh_displays_if_visible()
-                if settings_holder["win"] is not None
-                else None,
+            target_k = sm.get_ambient_temp_now()
+            if target_k is not None and not sm.is_ambient_paused():
+                live_bus.emit_target(
+                    colour_temp=target_k, duration_ms=t_ms, origin="ambient"
+                )
+            run_async(lambda: sm.apply_ambient_now(transition_ms=t_ms))
+        elif restore_profile_colour:
+            active_name = pm.get_active()
+            prof = config.get_profile(active_name) or {}
+            target_k = int(prof.get("colour_temp", 6500))
+            live_bus.emit_target(
+                colour_temp=target_k, duration_ms=t_ms, origin="ambient_restore"
             )
+
+            def restore_colour():
+                ok = display.transition_colour_temperature(target_k, transition_ms=t_ms)
+                if ok is None:
+                    return
+                detail = (
+                    "debug"
+                    if display.is_debug_mode()
+                    else ("" if ok else "gamma_failed")
+                )
+                activity_log.log_event(
+                    source="ambient",
+                    rule=f"revert:{active_name}",
+                    profile=active_name,
+                    colour_temp=target_k,
+                    status="success" if ok else "failed",
+                    detail=detail,
+                )
+
+            run_async(restore_colour)
+
+    def on_state_synced_ui():
+        b = display.get_cached_brightness()
+        k = int(display.get_colour_temperature())
+        live_bus.emit_target(
+            brightness=b,
+            colour_temp=k,
+            duration_ms=int(config.get("transition_ms", 400)),
+            origin="reconcile",
+        )
+        win = settings_holder["win"]
+        if win is not None:
+            win.displays_page.update_quick_state(skip_sliders=True)
+
+    def on_profile_switched_ui(_name):
+        win = settings_holder["win"]
+        if win is not None:
+            win.profiles_page.update_apply_button_state()
+            win.displays_page.update_quick_state(skip_sliders=True)
 
     tray.ambient_changed_signal.connect(on_ambient_changed_ui)
     tray.lock_changed_signal.connect(
-        lambda _: settings_holder["win"].refresh_displays_if_visible()
-        if settings_holder["win"] is not None
-        else None
+        lambda locked: (
+            live_bus.emit_profile(pm.get_active(), locked),
+            settings_holder["win"].displays_page.update_quick_state(skip_sliders=True)
+            if settings_holder["win"] is not None
+            else None,
+        )
     )
     tray.dim_changed_signal.connect(
-        lambda _: settings_holder["win"].refresh_displays_if_visible()
+        lambda _: settings_holder["win"].displays_page.update_quick_state(skip_sliders=True)
         if settings_holder["win"] is not None
         else None
     )
-    tray.profile_switched_signal.connect(
-        lambda _: settings_holder["win"].refresh_displays_if_visible()
-        if settings_holder["win"] is not None
-        else None
-    )
-    tray.state_synced_signal.connect(
-        lambda: settings_holder["win"].refresh_displays_if_visible()
-        if settings_holder["win"] is not None
-        else None
-    )
+    tray.profile_switched_signal.connect(on_profile_switched_ui)
+    tray.state_synced_signal.connect(on_state_synced_ui)
 
     def on_update_found(version, url, installer_url):
         if version and url:

@@ -47,7 +47,12 @@ import activity_log
 import display
 from hotkeys import format_hotkey_display
 from i18n import t, t_profile
-from ui.fluent_components import DebugBanner, make_divider, set_slider_value_silently
+from ui.fluent_components import (
+    DebugBanner,
+    SmoothSliderAnimator,
+    make_divider,
+    set_slider_value_silently,
+)
 from ui.workers import HardwareDispatcher, run_async
 
 
@@ -371,17 +376,23 @@ class TrayFlyout(QWidget):
     settingsRequested = Signal()
     dimStateChanged = Signal(bool)
     lockStateChanged = Signal(bool)
-    ambientStateChanged = Signal(bool)
+    ambientStateChanged = Signal(bool, bool)  # enabled, restore_profile_colour
 
-    def __init__(self, profile_manager, config, dispatcher=None, parent=None):
+    def __init__(self, profile_manager, config, dispatcher=None, live_bus=None, parent=None):
         super().__init__(parent)
         self.pm = profile_manager
         self.config = config
-        self._dispatcher = dispatcher or HardwareDispatcher(debounce_ms=40, source="flyout", parent=self)
+        self._dispatcher = dispatcher or HardwareDispatcher(
+            debounce_ms=40, source="flyout", config=config, parent=self
+        )
+        self._live_bus = live_bus
         self._last_hide_time = 0.0
         self._profile_buttons = {}
+        self._profile_order = []
+        self._profile_labels = {}
         self._cached_monitor = None
         self._refreshing = False
+        self._monitor_fetch_gen = 0
         self._open_ani = None
         self._button_tips = {}
         self._tip_target = None
@@ -399,6 +410,27 @@ class TrayFlyout(QWidget):
         self.setFixedWidth(368 + _SHADOW_MARGIN * 2)
 
         self._build_ui()
+        self._br_ani = SmoothSliderAnimator(
+            self._br_slider,
+            label=self._br_value,
+            fmt=lambda v: f"{int(v)}%",
+            parent=self,
+        )
+        self._ct_ani = SmoothSliderAnimator(
+            self._ct_slider,
+            label=self._ct_value,
+            fmt=lambda v: f"{int(v)}K",
+            to_slider=_kelvin_to_tick,
+            from_slider=_tick_to_kelvin,
+            parent=self,
+        )
+        self._br_slider.sliderPressed.connect(self._br_ani.stop)
+        self._ct_slider.sliderPressed.connect(self._ct_ani.stop)
+
+        if self._live_bus is not None:
+            self._live_bus.targetChanged.connect(self._on_live_target)
+            self._live_bus.profileActivated.connect(self._on_live_profile)
+
         self._tip_buttons = (
             self._ambient_btn,
             self._dim_btn,
@@ -689,13 +721,28 @@ class TrayFlyout(QWidget):
         self._clear_flow_layout(self._chips_layout)
         self._profile_buttons.clear()
 
+        names = self.pm.get_profile_names()
         active = self.pm.get_active()
-        for name in self.pm.get_profile_names():
-            btn = _ProfilePillButton(t_profile(name), active=(name == active), parent=self._chips_widget)
+        self._profile_order = list(names)
+        self._profile_labels = {n: t_profile(n) for n in names}
+        for name in names:
+            btn = _ProfilePillButton(self._profile_labels[name], active=(name == active), parent=self._chips_widget)
             btn.clicked.connect(lambda checked=False, n=name: self._on_profile_chip_clicked(n))
             self._chips_layout.addWidget(btn)
             btn.show()
             self._profile_buttons[name] = btn
+
+    def _sync_profile_chips(self):
+        """Update pill active states in-place to avoid flicker; rebuild only when list/labels change."""
+        names = self.pm.get_profile_names()
+        labels = {n: t_profile(n) for n in names}
+        active = self.pm.get_active()
+        if names == self._profile_order and labels == self._profile_labels and len(self._profile_buttons) == len(names):
+            for n, btn in self._profile_buttons.items():
+                btn.set_active(n == active)
+            return False
+        self._rebuild_profile_chips()
+        return True
 
     @classmethod
     def _invalidate_layout_tree(cls, layout):
@@ -764,20 +811,43 @@ class TrayFlyout(QWidget):
         return x, y, w, h
 
     def _refit(self):
-        """Recalculate layout and snap popup size + bottom-right anchor cleanly."""
+        """Recalculate layout and snap popup size + bottom-right anchor only if geometry actually changed."""
         if not self.isVisible():
             return
-        self._stop_open_animation()
-        self.setWindowOpacity(1.0)
         x, y, w, h = self._compute_anchor_rect()
-        self.setGeometry(x, y, w, h)
+        if (x, y, w, h) != (self.x(), self.y(), self.width(), self.height()):
+            self._stop_open_animation()
+            self.setWindowOpacity(1.0)
+            self.setGeometry(x, y, w, h)
         self.update()
 
+    def _on_live_target(self, brightness, colour_temp, duration_ms, origin):
+        if origin == "flyout_slider":
+            return
+        self._monitor_fetch_gen += 1
+        if brightness is not None:
+            self._br_ani.animate_to(int(brightness), duration_ms)
+        if colour_temp is not None:
+            self._ct_ani.animate_to(int(colour_temp), duration_ms)
+
+    def _on_live_profile(self, profile_name, locked):
+        for n, btn in self._profile_buttons.items():
+            btn.set_active(n == profile_name)
+        self._lock_btn.set_active(bool(locked))
+        self._update_tooltips()
+
     def _on_brightness_slider(self, value):
-        self._br_value.setText(f"{int(value)}%")
-        self._dispatcher.schedule_brightness(value)
+        self._br_ani.stop()
+        self._monitor_fetch_gen += 1
+        val = int(value)
+        self._br_value.setText(f"{val}%")
+        self._dispatcher.schedule_brightness(val)
+        if self._live_bus is not None:
+            self._live_bus.emit_target(brightness=val, duration_ms=0, origin="flyout_slider")
 
     def _on_colour_slider(self, tick):
+        self._ct_ani.stop()
+        self._monitor_fetch_gen += 1
         kelvin = _tick_to_kelvin(tick)
         self._ct_value.setText(f"{kelvin}K")
         if self.config.get("ambient_mode", False):
@@ -785,53 +855,78 @@ class TrayFlyout(QWidget):
             self._ct_ambient_hint.setVisible(False)
             self._ambient_btn.set_active(False)
             self._refit()
-            self.ambientStateChanged.emit(False)
+            self.ambientStateChanged.emit(False, False)
         self._dispatcher.schedule_colour_temp(kelvin)
+        if self._live_bus is not None:
+            self._live_bus.emit_target(colour_temp=kelvin, duration_ms=0, origin="flyout_slider")
 
     def _on_profile_chip_clicked(self, name):
+        self._monitor_fetch_gen += 1
+        t_ms = int(self.config.get("transition_ms", 400))
         profile = self.config.get_profile(name)
-        if profile:
-            b = int(profile.get("brightness", 70))
-            k = int(profile.get("colour_temp", 6500))
-            set_slider_value_silently(self._br_slider, b)
-            self._br_value.setText(f"{b}%")
-            set_slider_value_silently(self._ct_slider, _kelvin_to_tick(k))
-            self._ct_value.setText(f"{k}K")
+        b = int(profile.get("brightness", 70)) if profile else None
+        k = int(profile.get("colour_temp", 6500)) if profile else None
+        if b is not None:
+            self._br_ani.animate_to(b, t_ms)
+        if k is not None:
+            self._ct_ani.animate_to(k, t_ms)
         for n, btn in self._profile_buttons.items():
             btn.set_active(n == name)
+        hint_was_vis = self._ct_ambient_hint.isVisible()
         self._lock_btn.set_active(True)
         self._dim_btn.set_active(False)
         self._ambient_btn.set_active(False)
         self._ct_ambient_hint.setVisible(False)
         self._update_tooltips()
+        if hint_was_vis:
+            self._refit()
+        if self._live_bus is not None:
+            self._live_bus.emit_profile(name, True)
+            self._live_bus.emit_target(
+                brightness=b, colour_temp=k, duration_ms=t_ms, origin="profile_switch"
+            )
         run_async(lambda: self.pm.switch(name, force=True, source="flyout", rule=f"profile:{name}"))
 
     def _on_ambient_clicked(self):
         enable = not bool(self.config.get("ambient_mode", False))
         self.config.set("ambient_mode", enable)
         self._ambient_btn.set_active(enable)
+        hint_changed = self._ct_ambient_hint.isVisible() != enable
         self._ct_ambient_hint.setVisible(enable)
         if enable:
             self.config.set("profile_lock", False)
             self._lock_btn.set_active(False)
             self.lockStateChanged.emit(False)
             if display.is_dimmed():
+                t_ms = int(self.config.get("transition_ms", 400))
                 run_async(
-                    display.toggle_quick_dim,
+                    lambda: display.toggle_quick_dim(transition_ms=t_ms),
                     on_result=lambda _: self.dimStateChanged.emit(False),
                 )
         self._update_tooltips()
-        self._refit()
-        self.ambientStateChanged.emit(enable)
+        if hint_changed:
+            self._refit()
+        self.ambientStateChanged.emit(enable, True)
 
     def _on_dim_clicked(self):
+        self._monitor_fetch_gen += 1
+        next_dimmed = not display.is_dimmed()
+        target_b = int(display.get_quick_dim_target())
+        t_ms = int(self.config.get("transition_ms", 400))
+        self._dim_btn.set_active(next_dimmed)
+        self._br_ani.animate_to(target_b, t_ms)
+        if self._live_bus is not None:
+            self._live_bus.emit_target(brightness=target_b, duration_ms=t_ms, origin="dim")
+
+        my_gen = self._monitor_fetch_gen
+
         def do_dim():
-            dimmed = display.toggle_quick_dim()
+            dimmed = display.toggle_quick_dim(transition_ms=t_ms)
             info = display.get_monitor_info()
             res_b = (
                 info.get("brightness")
                 if info and info.get("brightness") is not None
-                else (display.QUICK_DIM_LEVEL if dimmed else None)
+                else (display.QUICK_DIM_LEVEL if dimmed else target_b)
             )
             activity_log.log_event(
                 source="flyout",
@@ -847,7 +942,7 @@ class TrayFlyout(QWidget):
                 return
             dimmed, info = payload
             self._dim_btn.set_active(dimmed)
-            self.apply_monitor_snapshot(info)
+            self.apply_monitor_snapshot(info, fetch_gen=my_gen)
             self.dimStateChanged.emit(dimmed)
 
         run_async(do_dim, on_result=on_done)
@@ -872,55 +967,83 @@ class TrayFlyout(QWidget):
         self.hide()
         self.settingsRequested.emit()
 
-    def apply_monitor_snapshot(self, info):
+    def apply_monitor_snapshot(self, info, fetch_gen=None):
         self._cached_monitor = info
         if info is None:
-            self._monitor_names_label.setText(t("flyout.no_monitors"))
+            new_names = t("flyout.no_monitors")
         else:
             names = info.get("names") or [info.get("name", "Display")]
-            self._monitor_names_label.setText("\n".join(str(n) for n in names))
-            b = info.get("brightness")
-            if b is not None:
-                val = int(max(0, min(100, b)))
-                set_slider_value_silently(self._br_slider, val)
-                self._br_value.setText(f"{val}%")
-        self._refit()
+            new_names = "\n".join(str(n) for n in names)
+        names_changed = new_names != self._monitor_names_label.text()
+        if names_changed:
+            self._monitor_names_label.setText(new_names)
+        if (
+            info is not None
+            and info.get("brightness") is not None
+            and (fetch_gen is None or fetch_gen == self._monitor_fetch_gen)
+            and not self._br_ani.is_running()
+        ):
+            val = int(max(0, min(100, info["brightness"])))
+            set_slider_value_silently(self._br_slider, val)
+            self._br_value.setText(f"{val}%")
+        if names_changed:
+            self._refit()
 
     def refresh_state(self):
-        """Refresh labels, sliders, ambient hint, toggles, tooltips, and profile pills."""
-        self._debug_banner.setVisible(display.is_debug_mode())
+        """Refresh labels, sliders, ambient hint, toggles, tooltips, and profile pills in-place."""
+        layout_changed = False
+        new_dbg = display.is_debug_mode()
+        if self._debug_banner.isVisible() != new_dbg:
+            self._debug_banner.setVisible(new_dbg)
+            layout_changed = True
         self._debug_banner.label.setText(t("debug.banner"))
         self._br_title.setText(t("displays.brightness"))
         self._ct_title.setText(t("tray.colour_temp"))
 
         ambient_on = bool(self.config.get("ambient_mode", False))
         self._ct_ambient_hint.setText(t("general.ambient_override_hint"))
-        self._ct_ambient_hint.setVisible(ambient_on)
+        if self._ct_ambient_hint.isVisible() != ambient_on:
+            self._ct_ambient_hint.setVisible(ambient_on)
+            layout_changed = True
 
         self.sync_toggles()
 
         kelvin = int(display.get_colour_temperature())
-        set_slider_value_silently(self._ct_slider, _kelvin_to_tick(kelvin))
-        self._ct_value.setText(f"{kelvin}K")
+        if not self._ct_ani.is_running():
+            if self._live_bus is not None and self._live_bus.last_colour_temp is not None:
+                k_disp = int(self._live_bus.last_colour_temp)
+            else:
+                k_disp = kelvin
+            set_slider_value_silently(self._ct_slider, _kelvin_to_tick(k_disp))
+            self._ct_value.setText(f"{k_disp}K")
 
-        mon = display.get_cached_monitor_info()
-        if mon is not None and mon.get("brightness") is not None:
-            b_val = int(max(0, min(100, mon["brightness"])))
-            set_slider_value_silently(self._br_slider, b_val)
-            self._br_value.setText(f"{b_val}%")
+        if not self._br_ani.is_running():
+            if self._live_bus is not None and self._live_bus.last_brightness is not None:
+                b_val = int(max(0, min(100, self._live_bus.last_brightness)))
+                set_slider_value_silently(self._br_slider, b_val)
+                self._br_value.setText(f"{b_val}%")
+            else:
+                mon = display.get_cached_monitor_info()
+                if mon is not None and mon.get("brightness") is not None:
+                    b_val = int(max(0, min(100, mon["brightness"])))
+                    set_slider_value_silently(self._br_slider, b_val)
+                    self._br_value.setText(f"{b_val}%")
 
-        self._rebuild_profile_chips()
-        self._refit()
+        if self._sync_profile_chips():
+            layout_changed = True
+        if layout_changed:
+            self._refit()
 
     def refresh_monitors_async(self):
-        """Fetch latest monitor names and brightness asynchronously."""
+        """Fetch latest monitor names and brightness asynchronously (ignoring stale results)."""
         if self._refreshing:
             return
         self._refreshing = True
+        my_gen = self._monitor_fetch_gen
 
         def on_done(info):
             self._refreshing = False
-            self.apply_monitor_snapshot(info)
+            self.apply_monitor_snapshot(info, fetch_gen=my_gen)
 
         def on_err(_):
             self._refreshing = False

@@ -120,9 +120,11 @@ class HotkeyManager:
     def _on_dim(self):
         import activity_log
         import display
-        is_dimmed = display.toggle_quick_dim()
+        t_ms = int(self.config.get("transition_ms", 400))
+        target_b = int(display.get_quick_dim_target())
+        is_dimmed = display.toggle_quick_dim(transition_ms=t_ms)
         cached = display.get_cached_monitor_info() or {}
-        res_b = display.QUICK_DIM_LEVEL if is_dimmed else cached.get("brightness")
+        res_b = display.QUICK_DIM_LEVEL if is_dimmed else (cached.get("brightness") if cached.get("brightness") is not None else target_b)
         activity_log.log_event(
             source="hotkey",
             rule="dim:on" if is_dimmed else "dim:off",
@@ -152,7 +154,8 @@ class HotkeyManager:
                         pass
             import display
             if display.is_dimmed():
-                display.toggle_quick_dim()
+                t_ms = int(self.config.get("transition_ms", 400))
+                display.toggle_quick_dim(transition_ms=t_ms)
                 if self.on_dim_toggle:
                     try:
                         self.on_dim_toggle(False)

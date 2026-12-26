@@ -3,8 +3,9 @@ DisplayFlow — Time-Based Scheduler
 Switches profiles based on fixed times or sunrise/sunset.
 """
 
-import threading
 import datetime
+import math
+import threading
 import schedule
 import activity_log
 import display
@@ -15,6 +16,114 @@ try:
     HAS_ASTRAL = True
 except ImportError:
     HAS_ASTRAL = False
+
+
+AMBIENT_CT_MIN = 1200
+AMBIENT_CT_MAX = 6500
+AMBIENT_CT_STEP = 50
+AMBIENT_PRESET_ORDER = ("standard", "solar", "gentle", "sleep", "custom")
+DEFAULT_AMBIENT_CUSTOM_POINTS = [6500] * 24
+
+AMBIENT_CURVE_PRESETS = {
+    "standard": [
+        3500, 3500, 3500, 3500, 3500, 3600,
+        4200, 5200, 6000, 6500, 6500, 6500,
+        6500, 6500, 6500, 6500, 6500, 6000,
+        5200, 4500, 4000, 3700, 3500, 3500,
+    ],
+    "gentle": [
+        4500, 4500, 4500, 4500, 4500, 4600,
+        5000, 5600, 6100, 6500, 6500, 6500,
+        6500, 6500, 6500, 6500, 6500, 6200,
+        5700, 5200, 4800, 4600, 4500, 4500,
+    ],
+    "sleep": [
+        2700, 2700, 2700, 2700, 2700, 2900,
+        3600, 4800, 5800, 6500, 6500, 6500,
+        6500, 6500, 6500, 6500, 6300, 5600,
+        4700, 3800, 3200, 2900, 2700, 2700,
+    ],
+}
+
+
+def snap_kelvin(kelvin):
+    """Clamp Kelvin to [AMBIENT_CT_MIN, AMBIENT_CT_MAX] and snap to 50K increments."""
+    try:
+        val = float(kelvin)
+    except (TypeError, ValueError):
+        val = 6500.0
+    val = max(float(AMBIENT_CT_MIN), min(float(AMBIENT_CT_MAX), val))
+    return max(
+        AMBIENT_CT_MIN,
+        min(AMBIENT_CT_MAX, int(round(val / AMBIENT_CT_STEP) * AMBIENT_CT_STEP)),
+    )
+
+
+def normalize_curve_points(points, fallback=None):
+    """Return a clean list of 24 hourly 50K-snapped Kelvin values."""
+    base = list(fallback) if fallback is not None else list(DEFAULT_AMBIENT_CUSTOM_POINTS)
+    if not isinstance(points, (list, tuple)) or len(points) != 24:
+        return [snap_kelvin(v) for v in base[:24]]
+    return [snap_kelvin(v) for v in points]
+
+
+def build_solar_curve_points(sunrise_hour=6.5, sunset_hour=18.5, low_k=3500, high_k=6500):
+    """Generate 24 smooth hourly 50K points anchored to sunrise & sunset with no step jump."""
+    sr = max(2.0, min(11.0, float(sunrise_hour)))
+    ss = max(13.0, min(22.0, float(sunset_hour)))
+    noon = (sr + ss) / 2.0
+    dawn_start = max(0.0, sr - 1.0)
+    day_start = min(noon, sr + 2.5)
+    dusk_start = max(noon, ss - 1.5)
+    night_start = min(24.0, ss + 2.0)
+
+    pts = []
+    for h in range(24):
+        if h <= dawn_start or h >= night_start:
+            val = low_k
+        elif h < day_start:
+            span = max(0.25, day_start - dawn_start)
+            u = (h - dawn_start) / span
+            val = low_k + (high_k - low_k) * (0.5 - 0.5 * math.cos(math.pi * u))
+        elif h <= dusk_start:
+            val = high_k
+        else:
+            span = max(0.25, night_start - dusk_start)
+            u = (h - dusk_start) / span
+            val = high_k - (high_k - low_k) * (0.5 - 0.5 * math.cos(math.pi * u))
+        pts.append(snap_kelvin(val))
+    return pts
+
+
+def evaluate_ambient_curve(points, hour_float):
+    """Evaluate a smooth periodic Fritsch-Carlson monotone cubic Hermite (PCHIP) curve
+    through 24 hourly nodes (wrapping hour 24 cleanly back to hour 0)."""
+    pts = normalize_curve_points(points)
+    n = 24
+    secants = [float(pts[(i + 1) % n] - pts[i]) for i in range(n)]
+    tangents = [0.0] * n
+    for i in range(n):
+        d_prev = secants[(i - 1) % n]
+        d_next = secants[i]
+        if d_prev * d_next <= 0.0:
+            tangents[i] = 0.0
+        else:
+            tangents[i] = 2.0 * d_prev * d_next / (d_prev + d_next)
+
+    h = float(hour_float) % 24.0
+    i = int(math.floor(h)) % n
+    j = (i + 1) % n
+    u = h - math.floor(h)
+    u2 = u * u
+    u3 = u2 * u
+
+    h00 = 2.0 * u3 - 3.0 * u2 + 1.0
+    h10 = u3 - 2.0 * u2 + u
+    h01 = -2.0 * u3 + 3.0 * u2
+    h11 = u3 - u2
+
+    val = h00 * pts[i] + h10 * tangents[i] + h01 * pts[j] + h11 * tangents[j]
+    return max(AMBIENT_CT_MIN, min(AMBIENT_CT_MAX, int(round(val))))
 
 
 class ScheduleManager:
@@ -28,10 +137,15 @@ class ScheduleManager:
         self._sunset_time = None
         self._sun_switched_today = {"sunrise": False, "sunset": False}
         self._is_ambient_paused = None
+        self.on_ambient_temp_applied = None  # callback(kelvin)
 
     def set_ambient_pause_check(self, fn):
         """Register a callable returning True while ambient colour shift should pause (e.g., game active)."""
         self._is_ambient_paused = fn
+
+    def is_ambient_paused(self):
+        """Return True while ambient colour shifting is paused (e.g., game/custom app active)."""
+        return bool(self._is_ambient_paused and self._is_ambient_paused())
 
     def start(self):
         """Load schedule rules and start the polling thread."""
@@ -226,71 +340,86 @@ class ScheduleManager:
         profile, _rule = self.get_scheduled_rule_now(now=now)
         return profile
 
-    def get_ambient_temp_now(self, now=None):
-        """Calculate the target ambient colour temperature (3500K-6500K) for `now`."""
-        if not HAS_ASTRAL:
-            return None
-
+    def get_sun_hours(self):
+        """Return (sunrise_hour_float, sunset_hour_float) for today, falling back to (6.5, 18.5)."""
         self._update_sun_times(force=True)
-        if self._sunrise_time is None or self._sunset_time is None:
-            return None
+        if self._sunrise_time is not None and self._sunset_time is not None:
+            sr = self._sunrise_time.hour + self._sunrise_time.minute / 60.0
+            ss = self._sunset_time.hour + self._sunset_time.minute / 60.0
+            return sr, ss
+        return 6.5, 18.5
 
+    def get_curve_points_for_preset(self, preset, custom_points=None):
+        """Return the 24 hourly 50K colour temp nodes for the given preset name."""
+        key = str(preset or "standard").strip().lower()
+        if key == "solar":
+            sr, ss = self.get_sun_hours()
+            return build_solar_curve_points(sr, ss)
+        if key == "custom":
+            if custom_points is None:
+                cfg = self.config.get("ambient_curve", {}) or {}
+                custom_points = cfg.get("custom_points")
+            return normalize_curve_points(custom_points, DEFAULT_AMBIENT_CUSTOM_POINTS)
+        return list(AMBIENT_CURVE_PRESETS.get(key, AMBIENT_CURVE_PRESETS["standard"]))
+
+    def get_ambient_temp_now(self, now=None):
+        """Calculate the target ambient colour temperature from the configured 24h curve."""
+        curve_cfg = self.config.get("ambient_curve", {}) or {}
+        preset = curve_cfg.get("preset", "standard")
+        custom_points = curve_cfg.get("custom_points")
+        points = self.get_curve_points_for_preset(preset, custom_points=custom_points)
         now = now or datetime.datetime.now()
-        sunrise = self._sunrise_time
-        sunset = self._sunset_time
-        noon = sunrise + (sunset - sunrise) / 2
-        evening_end = sunset + datetime.timedelta(hours=2)
+        hour_float = now.hour + now.minute / 60.0 + now.second / 3600.0
+        return evaluate_ambient_curve(points, hour_float)
 
-        if now < sunrise:
-            target_k = 3500
-        elif now < noon:
-            progress = (now - sunrise).total_seconds() / (noon - sunrise).total_seconds()
-            target_k = int(5000 + progress * 1500)
-        elif now < sunset:
-            progress = (now - noon).total_seconds() / (sunset - noon).total_seconds()
-            target_k = int(6500 - progress * 1500)
-        elif now < evening_end:
-            progress = (now - sunset).total_seconds() / (evening_end - sunset).total_seconds()
-            target_k = int(5000 - progress * 1500)
-        else:
-            target_k = 3500
-
-        return max(3500, min(6500, target_k))
-
-    def apply_ambient_now(self):
+    def apply_ambient_now(self, transition_ms=None):
         """Immediately apply ambient colour temperature if active and not paused/locked."""
-        self._apply_ambient_mode(force=True)
+        self._apply_ambient_mode(force=True, transition_ms=transition_ms)
 
-    def _apply_ambient_mode(self, force=False):
-        """Gradually shift colour temperature based on time of day relative to sun position."""
+    def _apply_ambient_mode(self, force=False, transition_ms=None):
+        """Gradually shift colour temperature based on the configured 24h curve."""
         if not self.config.get("ambient_mode", False):
             return
         if self.config.get("profile_lock", False):
             return
-        if self._is_ambient_paused and self._is_ambient_paused():
+        if self.is_ambient_paused():
             return
 
         target_k = self.get_ambient_temp_now()
         if target_k is None:
             return
 
-        # Apply immediately when forced, or when the difference is noticeable (>100K)
+        # Apply immediately when forced, or when the difference reaches a 50K curve step
         current_k = display.get_colour_temperature()
-        if force or abs(current_k - target_k) > 100:
-            ok = display.set_colour_temperature(target_k)
-            if force or abs(current_k - target_k) >= 50 or not ok:
-                detail = (
-                    "debug"
-                    if display.is_debug_mode()
-                    else ("" if ok else "gamma_failed")
-                )
-                activity_log.log_event(
-                    source="ambient",
-                    rule="ambient",
-                    colour_temp=target_k,
-                    status="success" if ok else "failed",
-                    detail=detail,
-                )
+        if force or abs(current_k - target_k) >= 50:
+            cfg_ms = int(self.config.get("transition_ms", 400))
+            if transition_ms is not None:
+                t_ms = int(transition_ms)
+            elif force:
+                t_ms = cfg_ms
+            else:
+                t_ms = max(400, cfg_ms)
+            ok = display.transition_colour_temperature(target_k, transition_ms=t_ms)
+            if ok is None:
+                # Cancelled by a newer manual action or switch
+                return
+            detail = (
+                "debug"
+                if display.is_debug_mode()
+                else ("" if ok else "gamma_failed")
+            )
+            activity_log.log_event(
+                source="ambient",
+                rule="ambient",
+                colour_temp=target_k,
+                status="success" if ok else "failed",
+                detail=detail,
+            )
+            if ok and self.on_ambient_temp_applied:
+                try:
+                    self.on_ambient_temp_applied(target_k)
+                except Exception:
+                    pass
 
     def get_ambient_temp(self):
         """Return what colour temp ambient mode would set right now."""

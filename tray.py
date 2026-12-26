@@ -123,7 +123,7 @@ class TrayApp(QObject):
     profile_switched_signal = Signal(str)
     lock_changed_signal = Signal(bool)
     dim_changed_signal = Signal(bool)
-    ambient_changed_signal = Signal(bool)
+    ambient_changed_signal = Signal(bool, bool)  # enabled, restore_profile_colour
     state_synced_signal = Signal()
     notify_signal = Signal(str, str)
     update_available_signal = Signal(str, str, str)
@@ -231,9 +231,8 @@ class TrayApp(QObject):
         self._update_icon()
         if self.flyout:
             self.flyout.sync_toggles()
-            self.flyout.refresh_monitors_async()
 
-    def _handle_ambient_changed(self, _ambient):
+    def _handle_ambient_changed(self, _ambient, _restore=False):
         self._update_icon()
         if self.flyout:
             self.flyout.refresh_state()
@@ -307,12 +306,13 @@ class TrayApp(QObject):
         if enable:
             self.config.set("profile_lock", False)
             if display.is_dimmed():
+                t_ms = int(self.config.get("transition_ms", 400))
                 run_async(
-                    display.toggle_quick_dim,
+                    lambda: display.toggle_quick_dim(transition_ms=t_ms),
                     on_result=lambda _: self.dim_changed_signal.emit(False),
                 )
             self.lock_changed_signal.emit(False)
-        self.ambient_changed_signal.emit(enable)
+        self.ambient_changed_signal.emit(enable, True)
 
     def _on_lock_click(self):
         locked = self.pm.toggle_lock()
