@@ -145,13 +145,6 @@ class HotkeyManager:
         enable = not bool(self.config.get("ambient_mode", False))
         self.config.set("ambient_mode", enable)
         if enable:
-            if self.config.get("profile_lock", False):
-                self.config.set("profile_lock", False)
-                if self.pm.on_lock_change:
-                    try:
-                        self.pm.on_lock_change(False)
-                    except Exception:
-                        pass
             import display
             if display.is_dimmed():
                 t_ms = int(self.config.get("transition_ms", 400))

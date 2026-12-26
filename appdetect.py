@@ -314,16 +314,20 @@ class AppDetector:
         self._thread = None
         self._previous_exe = None
         self._pre_app_profile = None  # profile before app-aware switched
+        self._pre_app_ambient = False # ambient_mode before app-aware switched
         self._active_app_exe = None   # exe path of the app we switched for
         self._active_app_pid = None   # PID to monitor for exit
         self._active_priority = 0     # 3=custom rule, 2=game, 1=productivity, 0=none
         self._game_dll_cache = {}     # (pid, exe_lower) -> (is_game: bool, timestamp: float)
-        self.on_high_priority_exit = None  # callback() to resume ambient mode after game/custom exit
+        self.on_high_priority_exit = None  # callback(fallback_profile) to reconcile after app exit
+        self.on_ambient_override = None    # callback(enabled: bool) for UI-only sync
         self.on_apply_failed = None        # callback() to schedule brightness retry on failure
 
     def is_high_priority_active(self):
-        """Return True when a game or custom-rule app currently holds priority (>= 2)."""
-        return bool(self._active_app_pid is not None and self._active_priority >= 2)
+        """Return True when any app-aware rule (custom/game/productivity) currently holds override."""
+        return bool(self._active_app_pid is not None and self._active_priority > 0)
+
+    is_app_override_active = is_high_priority_active
 
     def get_expected_match(self):
         """Read-only evaluation of (priority, profile_name, exe_path) that should be active now."""
@@ -364,6 +368,9 @@ class AppDetector:
 
     def stop(self):
         self._stop_event.set()
+        if self._pre_app_ambient:
+            self.config.set("ambient_mode", True)
+            self._pre_app_ambient = False
 
     def reload(self):
         """Rebuild game database (e.g., after new game installed)."""
@@ -475,6 +482,54 @@ class AppDetector:
 
         return 0, None
 
+    def _enter_app_override(self, exe_path, fg_pid, prio, target_profile):
+        """Activate or escalate an app-aware rule, temporarily overriding Ambient Mode."""
+        if self._active_app_pid is None:
+            self._pre_app_profile = self.pm.get_active()
+            self._pre_app_ambient = bool(self.config.get("ambient_mode", False))
+
+        had_ambient = bool(self.config.get("ambient_mode", False))
+        if had_ambient:
+            self.config.set("ambient_mode", False)
+            if self.on_ambient_override:
+                try:
+                    self.on_ambient_override(False)
+                except Exception:
+                    pass
+
+        self._active_app_exe = exe_path
+        self._active_app_pid = fg_pid
+        self._active_priority = prio
+        if self.pm.get_active() != target_profile or had_ambient:
+            self._app_switch(target_profile, priority=prio, exe_path=exe_path)
+
+    def _exit_app_override(self):
+        """Exit an active app-aware rule, restoring original Ambient Mode & reconciling expected state."""
+        self._active_app_exe = None
+        self._active_app_pid = None
+        self._active_priority = 0
+
+        revert_to = self._pre_app_profile
+        self._pre_app_profile = None
+        restore_ambient = self._pre_app_ambient
+        self._pre_app_ambient = False
+
+        if restore_ambient:
+            self.config.set("ambient_mode", True)
+            if self.on_ambient_override:
+                try:
+                    self.on_ambient_override(True)
+                except Exception:
+                    pass
+
+        if self.on_high_priority_exit:
+            try:
+                self.on_high_priority_exit(revert_to)
+            except Exception:
+                pass
+        elif revert_to is not None:
+            self._app_switch(revert_to, priority=0, exe_path=None)
+
     def _run_loop(self):
         """Poll foreground app every 3 seconds with priority & anti-flicker latching."""
         while not self._stop_event.is_set():
@@ -483,41 +538,35 @@ class AppDetector:
                 break
 
             if not self.config.get("app_aware_enabled", False):
-                self._active_app_exe = None
-                self._active_app_pid = None
-                self._active_priority = 0
+                if self._active_app_pid is not None:
+                    self._exit_app_override()
+                else:
+                    self._active_app_exe = None
+                    self._active_app_pid = None
+                    self._active_priority = 0
                 continue
 
             # If the tracked app exited, check foreground or reconcile to current rules
             if self._active_app_pid is not None and not psutil.pid_exists(self._active_app_pid):
-                was_high_prio = self._active_priority >= 2
-                self._active_app_exe = None
-                self._active_app_pid = None
-                self._active_priority = 0
-
                 exe_now = get_foreground_exe()
                 prio_now, profile_now = self._classify_foreground(exe_now)
                 if prio_now > 0 and profile_now:
+                    # Stay in app override, preserving _pre_app_profile and _pre_app_ambient
                     self._active_app_exe = exe_now
                     self._active_app_pid = self._get_foreground_pid()
                     self._active_priority = prio_now
-                    if self.pm.get_active() != profile_now:
+                    had_ambient = bool(self.config.get("ambient_mode", False))
+                    if had_ambient:
+                        self.config.set("ambient_mode", False)
+                        if self.on_ambient_override:
+                            try:
+                                self.on_ambient_override(False)
+                            except Exception:
+                                pass
+                    if self.pm.get_active() != profile_now or had_ambient:
                         self._app_switch(profile_now, priority=prio_now, exe_path=exe_now)
-                    if was_high_prio and self._active_priority < 2 and self.on_high_priority_exit:
-                        try:
-                            self.on_high_priority_exit(None)
-                        except Exception:
-                            pass
                 else:
-                    revert_to = self._pre_app_profile
-                    self._pre_app_profile = None
-                    if was_high_prio and self.on_high_priority_exit:
-                        try:
-                            self.on_high_priority_exit(revert_to)
-                        except Exception:
-                            pass
-                    elif revert_to is not None:
-                        self._app_switch(revert_to, priority=0, exe_path=None)
+                    self._exit_app_override()
                 continue
 
             exe_path = get_foreground_exe()
@@ -530,21 +579,15 @@ class AppDetector:
                 # Only preempt when a strictly higher-priority app comes to foreground
                 # (prevents brightness flickering when Alt-Tabbing between game and office apps)
                 if prio > self._active_priority and target_profile:
-                    self._active_app_exe = exe_path
-                    self._active_app_pid = fg_pid
-                    self._active_priority = prio
-                    if self.pm.get_active() != target_profile:
-                        self._app_switch(target_profile, priority=prio, exe_path=exe_path)
+                    self._enter_app_override(exe_path, fg_pid, prio, target_profile)
                 continue
 
             # No tracked app active — latch onto any matched foreground app
-            if prio > 0 and target_profile and self.pm.get_active() != target_profile:
-                if self._pre_app_profile is None:
-                    self._pre_app_profile = self.pm.get_active()
-                self._active_app_exe = exe_path
-                self._active_app_pid = fg_pid
-                self._active_priority = prio
-                self._app_switch(target_profile, priority=prio, exe_path=exe_path)
+            if prio > 0 and target_profile and (
+                self.pm.get_active() != target_profile
+                or bool(self.config.get("ambient_mode", False))
+            ):
+                self._enter_app_override(exe_path, fg_pid, prio, target_profile)
 
     def _get_foreground_pid(self):
         """Get PID of the foreground window process."""
@@ -557,7 +600,7 @@ class AppDetector:
 
     def _app_switch(self, profile_name, priority=0, exe_path=None):
         """Switch profile for app detection — bypasses lock without setting lock.
-        Games and custom rules (priority >= 2) apply full colour temp and pause ambient."""
+        All app-aware rules (priority > 0) apply full profile colour temp."""
         profile = self.pm.config.get_profile(profile_name)
         if profile is None:
             return
@@ -576,7 +619,7 @@ class AppDetector:
                 except Exception:
                     pass
 
-        apply_colour = (priority >= 2) or (not bool(self.pm.config.get("ambient_mode", False)))
+        apply_colour = (priority > 0) or (not bool(self.pm.config.get("ambient_mode", False)))
         if self.pm.on_switch_start:
             try:
                 self.pm.on_switch_start(

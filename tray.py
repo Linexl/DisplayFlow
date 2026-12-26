@@ -124,6 +124,7 @@ class TrayApp(QObject):
     lock_changed_signal = Signal(bool)
     dim_changed_signal = Signal(bool)
     ambient_changed_signal = Signal(bool, bool)  # enabled, restore_profile_colour
+    ambient_synced_signal = Signal(bool)         # UI/icon-only sync (no hardware write)
     state_synced_signal = Signal()
     notify_signal = Signal(str, str)
     update_available_signal = Signal(str, str, str)
@@ -148,6 +149,7 @@ class TrayApp(QObject):
         self.lock_changed_signal.connect(self._handle_lock_changed)
         self.dim_changed_signal.connect(self._handle_dim_changed)
         self.ambient_changed_signal.connect(self._handle_ambient_changed)
+        self.ambient_synced_signal.connect(self._handle_ambient_changed)
         self.state_synced_signal.connect(self._handle_state_synced)
         self.notify_signal.connect(self._handle_notify)
 
@@ -215,11 +217,15 @@ class TrayApp(QObject):
         if self.config.get("notifications_enabled", True):
             title = t("first_run.notification_switch", name=t_profile(profile_name))
             profile = self.config.get_profile(profile_name)
-            subtitle = (
-                f"{profile.get('brightness', 70)}%  ·  {profile.get('colour_temp', 6500)}K"
-                if profile
-                else ""
-            )
+            if profile:
+                shown_k = (
+                    int(display.get_colour_temperature())
+                    if self.config.get("ambient_mode", False)
+                    else profile.get("colour_temp", 6500)
+                )
+                subtitle = f"{profile.get('brightness', 70)}%  ·  {shown_k}K"
+            else:
+                subtitle = ""
             self._toast.show_message(title, subtitle, duration_ms=2000)
 
     def _handle_lock_changed(self, _locked):
@@ -303,15 +309,12 @@ class TrayApp(QObject):
     def _on_ambient_click(self):
         enable = not bool(self.config.get("ambient_mode", False))
         self.config.set("ambient_mode", enable)
-        if enable:
-            self.config.set("profile_lock", False)
-            if display.is_dimmed():
-                t_ms = int(self.config.get("transition_ms", 400))
-                run_async(
-                    lambda: display.toggle_quick_dim(transition_ms=t_ms),
-                    on_result=lambda _: self.dim_changed_signal.emit(False),
-                )
-            self.lock_changed_signal.emit(False)
+        if enable and display.is_dimmed():
+            t_ms = int(self.config.get("transition_ms", 400))
+            run_async(
+                lambda: display.toggle_quick_dim(transition_ms=t_ms),
+                on_result=lambda _: self.dim_changed_signal.emit(False),
+            )
         self.ambient_changed_signal.emit(enable, True)
 
     def _on_lock_click(self):

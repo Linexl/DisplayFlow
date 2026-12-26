@@ -216,8 +216,7 @@ def main():
         new_win._on_profiles_changed = tray.refresh_profiles
         new_win._on_language_changed = on_language_changed
         new_win._on_ambient_toggled = lambda en, restore=True: (
-            tray.ambient_changed_signal.emit(en, restore),
-            tray.lock_changed_signal.emit(False) if en else None,
+            tray.ambient_changed_signal.emit(en, restore)
         )
         new_win._on_ambient_curve_applied = apply_ambient_curve_now
         new_win._on_quit_for_update = quit_app
@@ -293,6 +292,7 @@ def main():
             reason="app_exit", fallback_profile=fallback
         )
     )
+    appdet.on_ambient_override = lambda en: tray.ambient_synced_signal.emit(en)
     appdet.on_apply_failed = reconciler.mark_pending_sync
 
     # Sync tray/flyout changes back into SettingsWindow
@@ -362,6 +362,11 @@ def main():
             win.displays_page.update_quick_state(skip_sliders=True)
 
     tray.ambient_changed_signal.connect(on_ambient_changed_ui)
+    tray.ambient_synced_signal.connect(
+        lambda en: settings_holder["win"].sync_ambient_switch(en)
+        if settings_holder["win"] is not None
+        else None
+    )
     tray.lock_changed_signal.connect(
         lambda locked: (
             live_bus.emit_profile(pm.get_active(), locked),

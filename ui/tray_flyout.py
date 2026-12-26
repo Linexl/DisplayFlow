@@ -893,16 +893,12 @@ class TrayFlyout(QWidget):
         self._ambient_btn.set_active(enable)
         hint_changed = self._ct_ambient_hint.isVisible() != enable
         self._ct_ambient_hint.setVisible(enable)
-        if enable:
-            self.config.set("profile_lock", False)
-            self._lock_btn.set_active(False)
-            self.lockStateChanged.emit(False)
-            if display.is_dimmed():
-                t_ms = int(self.config.get("transition_ms", 400))
-                run_async(
-                    lambda: display.toggle_quick_dim(transition_ms=t_ms),
-                    on_result=lambda _: self.dimStateChanged.emit(False),
-                )
+        if enable and display.is_dimmed():
+            t_ms = int(self.config.get("transition_ms", 400))
+            run_async(
+                lambda: display.toggle_quick_dim(transition_ms=t_ms),
+                on_result=lambda _: self.dimStateChanged.emit(False),
+            )
         self._update_tooltips()
         if hint_changed:
             self._refit()

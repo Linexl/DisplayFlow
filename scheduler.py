@@ -377,10 +377,9 @@ class ScheduleManager:
         self._apply_ambient_mode(force=True, transition_ms=transition_ms)
 
     def _apply_ambient_mode(self, force=False, transition_ms=None):
-        """Gradually shift colour temperature based on the configured 24h curve."""
+        """Gradually shift colour temperature based on the configured 24h curve.
+        Works independently of profile lock; paused only while an app-aware rule is active."""
         if not self.config.get("ambient_mode", False):
-            return
-        if self.config.get("profile_lock", False):
             return
         if self.is_ambient_paused():
             return

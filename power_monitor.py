@@ -244,7 +244,7 @@ class DisplayStateReconciler:
 
         if prio > 0 and app_prof and self.config.get_profile(app_prof) is not None:
             desired_profile = app_prof
-            pause_ambient = prio >= 2
+            pause_ambient = True
             if app_exe:
                 from appdetect import format_app_rule
                 matched_rule = format_app_rule(prio, app_exe, desired_profile)
@@ -282,7 +282,7 @@ class DisplayStateReconciler:
         )
 
         ambient_active = bool(
-            self.config.get("ambient_mode", False) and not pause_ambient and not locked
+            self.config.get("ambient_mode", False) and not pause_ambient
         )
         ambient_k = (
             self.sm.get_ambient_temp_now(now=now)
@@ -378,11 +378,21 @@ class DisplayStateReconciler:
                 brightness_applied = False
 
                 # 1. Reconcile colour temperature (gamma ramp) if drifted or reset
+                t_ms = (
+                    int(self.config.get("transition_ms", 400))
+                    if reason in ("app_exit", "unlock")
+                    else 0
+                )
                 if (
-                    abs(display.get_colour_temperature() - expected["colour_temp"]) > 50
+                    abs(display.get_colour_temperature() - expected["colour_temp"]) >= 50
                     or not display.check_gamma_ramp_intact()
                 ):
-                    colour_ok = bool(display.set_colour_temperature(expected["colour_temp"]))
+                    c_res = display.transition_colour_temperature(
+                        expected["colour_temp"], transition_ms=t_ms
+                    )
+                    if c_res is None:
+                        return
+                    colour_ok = bool(c_res)
                     colour_applied = True
                     any_change = True
 
@@ -400,7 +410,11 @@ class DisplayStateReconciler:
                     if abs(actual_b - expected["brightness"]) > 1:
                         any_change = True
                         brightness_applied = True
-                        write_ok = display.set_brightness(expected["brightness"])
+                        write_ok = display.transition_brightness(
+                            expected["brightness"], transition_ms=t_ms
+                        )
+                        if write_ok is None:
+                            return
                         if not write_ok:
                             if idx < last_idx:
                                 continue
@@ -425,7 +439,7 @@ class DisplayStateReconciler:
                 if profile_changed:
                     any_change = True
                     if display.is_dimmed() and not expected["keep_dim"]:
-                        display.toggle_quick_dim()
+                        display.clear_dim_state()
                         if self.pm.on_dim_change:
                             try:
                                 self.pm.on_dim_change(False)
@@ -437,7 +451,7 @@ class DisplayStateReconciler:
                             self.pm.on_switch(expected["profile"])
                         except Exception:
                             pass
-                elif self.on_state_synced:
+                if self.on_state_synced:
                     try:
                         self.on_state_synced()
                     except Exception:

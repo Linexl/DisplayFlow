@@ -278,11 +278,9 @@ class _GeneralPage(_BaseSettingsPage):
 
     def _on_ambient_toggle(self, enabled):
         self.win.config.set("ambient_mode", enabled)
-        if enabled:
-            self.win.config.set("profile_lock", False)
-            if display.is_dimmed():
-                t_ms = int(self.win.config.get("transition_ms", 400))
-                run_async(lambda: display.toggle_quick_dim(transition_ms=t_ms))
+        if enabled and display.is_dimmed():
+            t_ms = int(self.win.config.get("transition_ms", 400))
+            run_async(lambda: display.toggle_quick_dim(transition_ms=t_ms))
         self.win.sync_ambient_hints(enabled)
         if self.win._on_ambient_toggled:
             try:
